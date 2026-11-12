@@ -43,6 +43,7 @@ struct hantro_postproc_ops;
 #define HANTRO_MPEG4_DECODER	BIT(22)
 #define HANTRO_H263_DECODER	BIT(23)
 #define HANTRO_AVS_DECODER	BIT(24)
+#define HANTRO_VC1_DECODER	BIT(25)
 #define HANTRO_DECODERS		0xffff0000
 
 /**
@@ -129,6 +130,7 @@ struct hantro_variant {
  * @HANTRO_MODE_MPEG4_DEC: MPEG-4 Part 2 decoder.
  * @HANTRO_MODE_H263_DEC: H.263 and Sorenson Spark decoder.
  * @HANTRO_MODE_AVS_DEC: AVS1 / AVS+ decoder
+ * @HANTRO_MODE_VC1_DEC: VC-1 decoder.
  */
 enum hantro_codec_mode {
 	HANTRO_MODE_NONE = -1,
@@ -143,6 +145,7 @@ enum hantro_codec_mode {
 	HANTRO_MODE_MPEG4_DEC,
 	HANTRO_MODE_H263_DEC,
 	HANTRO_MODE_AVS_DEC,
+	HANTRO_MODE_VC1_DEC,
 };
 
 /*
@@ -317,6 +320,7 @@ struct hantro_dev {
  * @av1_dec:		AV1-decoding context.
  * @mpeg4_dec:		MPEG-4 Part 2-decoding context.
  * @avs_dec:		AVS1 / AVS+-decoding context.
+ * @vc1_dec:		VC-1-decoding context.
  */
 struct hantro_ctx {
 	struct hantro_dev *dev;
@@ -356,6 +360,7 @@ struct hantro_ctx {
 		struct hantro_av1_dec_hw_ctx av1_dec;
 		struct hantro_mpeg4_dec_hw_ctx mpeg4_dec;
 		struct hantro_avs_dec_hw_ctx avs_dec;
+		struct hantro_vc1_dec_hw_ctx vc1_dec;
 	};
 };
 

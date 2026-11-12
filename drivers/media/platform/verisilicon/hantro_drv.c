@@ -386,9 +386,11 @@ queue_init(void *priv, struct vb2_queue *src_vq, struct vb2_queue *dst_vq)
 	src_vq->dma_attrs = DMA_ATTR_ALLOC_SINGLE_PAGES;
 	/*
 	 * The AVS decoder reads the bitstream to find the second field of
-	 * field coded pictures.
+	 * field coded pictures, the VC-1 decoder to find an emulation
+	 * prevention byte at the start of the macroblock data.
 	 */
-	if (!(ctx->dev->variant->codec & HANTRO_AVS_DECODER))
+	if (!(ctx->dev->variant->codec & (HANTRO_AVS_DECODER |
+					  HANTRO_VC1_DECODER)))
 		src_vq->dma_attrs |= DMA_ATTR_NO_KERNEL_MAPPING;
 	src_vq->buf_struct_size = sizeof(struct v4l2_m2m_buffer);
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
@@ -503,6 +505,12 @@ static int hantro_try_ctrl(struct v4l2_ctrl *ctrl)
 
 		/* Only 8-bit 4:2:0 */
 		if (seq->chroma_format != 1 || seq->sample_precision != 1)
+			return -EINVAL;
+	} else if (ctrl->id == V4L2_CID_STATELESS_VC1_SEQUENCE) {
+		const struct v4l2_ctrl_vc1_sequence *seq = ctrl->p_new.p_vc1_sequence;
+
+		/* No Complex profile */
+		if (seq->profile == V4L2_VC1_PROFILE_COMPLEX)
 			return -EINVAL;
 	}
 
@@ -857,6 +865,27 @@ static const struct hantro_ctrl controls[] = {
 		.cfg = {
 			.id = V4L2_CID_STATELESS_H263_PICTURE,
 			.ops = &hantro_ctrl_ops,
+		},
+	}, {
+		.codec = HANTRO_VC1_DECODER,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_VC1_SEQUENCE,
+			.ops = &hantro_ctrl_ops,
+		},
+	}, {
+		.codec = HANTRO_VC1_DECODER,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_VC1_ENTRYPOINT_HEADER,
+		},
+	}, {
+		.codec = HANTRO_VC1_DECODER,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_VC1_PICTURE_LAYER,
+		},
+	}, {
+		.codec = HANTRO_VC1_DECODER,
+		.cfg = {
+			.id = V4L2_CID_STATELESS_VC1_BITPLANES,
 		},
 	}, {
 		.codec = HANTRO_VP8_DECODER,
