@@ -25,6 +25,20 @@
 #include <linux/reset.h>
 #include <linux/types.h>
 
+/*
+ * Measured on RK3588 (tcrypt, sec=1), this engine is slower than the CPU
+ * code the kernel already has for every algorithm it offers (ARMv8 CE for
+ * AES, NEON for SM4, the library code for the hashes): 0.8-1.1 MB/s for
+ * 16-byte and 28-156 MB/s for 4 KiB skcipher requests against 20-150 and
+ * 64-3000 MB/s, and 0.2-46 MB/s for one-shot digests of 16 bytes to 4 KiB
+ * against 35-1250 MB/s.  Most of the cost is per request (about 16 us for a
+ * 16-byte skcipher request, 50 us for a 16-byte digest), so register
+ * everything at the lowest priority:
+ * the engine is never picked by algorithm name and only serves users that
+ * ask for its driver names, e.g. to take bulk work off the CPU.
+ */
+#define RK2_CRYPTO_PRIORITY		0
+
 #define RK2_CRYPTO_CLK_CTL		0x0000
 #define RK2_CRYPTO_RST_CTL		0x0004
 
