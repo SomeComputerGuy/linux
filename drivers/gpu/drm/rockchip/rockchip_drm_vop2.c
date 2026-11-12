@@ -3581,6 +3581,17 @@ static int vop2_crtc_atomic_check(struct drm_crtc *crtc,
 		return -EINVAL;
 	}
 
+	/*
+	 * VRR stretches the vertical front porch of a frame; an interlaced
+	 * mode has one per field and the second field's timing (F1 registers)
+	 * is fixed at the start of the video port.
+	 */
+	if (crtc_state->vrr_enabled &&
+	    crtc_state->adjusted_mode.flags & DRM_MODE_FLAG_INTERLACE) {
+		drm_dbg_kms(vp->vop2->drm, "VRR is not supported with interlaced modes\n");
+		return -EINVAL;
+	}
+
 	ret = vop2_crtc_atomic_check_gamma(vp, crtc, state, crtc_state);
 	if (ret)
 		return ret;
