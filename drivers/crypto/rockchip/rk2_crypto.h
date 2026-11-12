@@ -44,11 +44,11 @@
 
 #define RK2_CRYPTO_DMA_INT_ALL_MASK	0x7F
 
-/* The DMA interrupt enable register uses the upper 16 bits as a write-enable mask.
- * To enable bits 0-6, we must write 1s to bits 16-22 as well.
+/*
+ * Unlike most registers of the block, DMA_INT_EN has no write-enable mask
+ * in its upper half: bits 31:7 are reserved, a plain write sets all enables.
  */
-#define RK2_CRYPTO_DMA_INT_ENABLE_ALL	((RK2_CRYPTO_DMA_INT_ALL_MASK << 16) | \
-					  RK2_CRYPTO_DMA_INT_ALL_MASK)
+#define RK2_CRYPTO_DMA_INT_ENABLE_ALL	RK2_CRYPTO_DMA_INT_ALL_MASK
 
 /* values in RK2_CRYPTO_DMA_INT_ST are the same as in RK2_CRYPTO_DMA_INT_EN */
 #define RK2_CRYPTO_DMA_INT_ST		0x000C
@@ -228,6 +228,8 @@ struct rk2_crypto_template {
 	atomic_long_t stat_fb_align;
 	atomic_long_t stat_fb_sgdiff;
 };
+
+void rk2_crypto_reset_engine(struct rk2_crypto_dev *rkc);
 
 int rk2_cipher_run(struct crypto_engine *engine, void *async_req);
 int rk2_hash_run(struct crypto_engine *engine, void *breq);

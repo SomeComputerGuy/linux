@@ -448,10 +448,7 @@ int rk2_hash_run(struct crypto_engine *engine, void *breq)
 	if (!timeout) {
 		dev_err(rkc->dev, "DMA timeout\n");
 		err = -ETIMEDOUT;
-		reset_control_assert(rkc->rst);
-		udelay(10);
-		reset_control_deassert(rkc->rst);
-		synchronize_irq(rkc->irq);
+		rk2_crypto_reset_engine(rkc);
 	}
 
 	if (err)
@@ -460,9 +457,7 @@ int rk2_hash_run(struct crypto_engine *engine, void *breq)
 	if (!rkc->status) {
 		dev_err(rkc->dev, "DMA error\n");
 		err = -EIO;
-		reset_control_assert(rkc->rst);
-		udelay(10);
-		reset_control_deassert(rkc->rst);
+		rk2_crypto_reset_engine(rkc);
 		goto exit;
 	}
 

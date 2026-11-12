@@ -42,13 +42,32 @@ static void rk2_crypto_enable_irq(struct rk2_crypto_dev *rkc)
 
 static void rk2_crypto_disable_irq(struct rk2_crypto_dev *rkc)
 {
-	/* write-enable the mask bits, set enable bits to 0 => all masked */
-	writel(RK2_CRYPTO_DMA_INT_ALL_MASK << 16, rkc->reg + RK2_CRYPTO_DMA_INT_EN);
+	writel(0, rkc->reg + RK2_CRYPTO_DMA_INT_EN);
 }
 
 static void rk2_crypto_clear_irq(struct rk2_crypto_dev *rkc)
 {
 	writel(RK2_CRYPTO_DMA_INT_ALL_MASK, rkc->reg + RK2_CRYPTO_DMA_INT_ST);
+}
+
+/**
+ * rk2_crypto_reset_engine() - Recover the block after a failed request
+ * @rkc: the device
+ *
+ * Masks the DMA interrupts and waits for a handler that may still be
+ * running before the reset line is pulsed, so the handler never touches
+ * registers of a block that is held in reset, and a late interrupt of the
+ * failed request cannot complete the next one. The next request enables
+ * the interrupts again.
+ */
+void rk2_crypto_reset_engine(struct rk2_crypto_dev *rkc)
+{
+	rk2_crypto_disable_irq(rkc);
+	synchronize_irq(rkc->irq);
+	reset_control_assert(rkc->rst);
+	usleep_range(10, 20);
+	reset_control_deassert(rkc->rst);
+	rk2_crypto_clear_irq(rkc);
 }
 
 static int rk2_crypto_pm_suspend(struct device *dev)

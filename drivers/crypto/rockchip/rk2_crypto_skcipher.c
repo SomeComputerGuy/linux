@@ -634,10 +634,7 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 		if (!timeout) {
 			dev_err(rkc->dev, "DMA timeout\n");
 			err = -ETIMEDOUT;
-			reset_control_assert(rkc->rst);
-			udelay(10);
-			reset_control_deassert(rkc->rst);
-			synchronize_irq(rkc->irq);
+			rk2_crypto_reset_engine(rkc);
 		}
 
 		if (sgs == sgd) {
@@ -656,9 +653,7 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 			rk2_print(rkc);
 #endif
 			err = -EIO;
-			reset_control_assert(rkc->rst);
-			udelay(10);
-			reset_control_deassert(rkc->rst);
+			rk2_crypto_reset_engine(rkc);
 			goto exit;
 		}
 
