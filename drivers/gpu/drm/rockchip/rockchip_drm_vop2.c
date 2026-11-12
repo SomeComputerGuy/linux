@@ -2511,6 +2511,18 @@ static enum drm_mode_status vop2_crtc_mode_valid(struct drm_crtc *crtc,
 	if (mode->clock > vp->data->max_pixel_clock_rate / 1000)
 		return MODE_CLOCK_HIGH;
 
+	/*
+	 * A double clocked mode (CTA-861 pixel repetition, e.g. 720(1440)x480i)
+	 * needs every pixel sent twice. RK3568 does that with
+	 * DSP_CTRL.CORE_DCLK_DIV, RK3576 by dividing dclk_core. On RK3588 that
+	 * bit is reserved and dclk_core already runs at the largest divider
+	 * (dclk / 4, four pixels per cycle), so the video port would send each
+	 * pixel once at twice the line rate.
+	 */
+	if (mode->flags & DRM_MODE_FLAG_DBLCLK &&
+	    vp->vop2->version == VOP_VERSION_RK3588)
+		return MODE_H_ILLEGAL;
+
 	return MODE_OK;
 }
 
