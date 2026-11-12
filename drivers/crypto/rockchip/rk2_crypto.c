@@ -790,6 +790,14 @@ static struct platform_driver crypto_driver = {
 		   .name = "rk2-crypto",
 		   .pm = pm_ptr(&rk2_crypto_pm_ops),
 		   .of_match_table = crypto_of_id_table,
+		   /*
+		    * A transform holds a reference on its crypto_alg (and on
+		    * this module) but not on the device: an unbind would free
+		    * rkc->algs and rkc under live transforms. Without manual
+		    * unbind, remove() only runs at module unload, which the
+		    * module references of live transforms prevent.
+		    */
+		   .suppress_bind_attrs = true,
 		   },
 };
 
