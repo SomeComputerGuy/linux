@@ -172,7 +172,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	.alg.skcipher.base = {
 			.base.cra_name = "ecb(aes)",
 			.base.cra_driver_name = "ecb-aes-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = AES_BLOCK_SIZE,
@@ -197,7 +197,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	 .alg.skcipher.base = {
 			.base.cra_name = "cbc(aes)",
 			.base.cra_driver_name = "cbc-aes-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = AES_BLOCK_SIZE,
@@ -224,7 +224,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	.alg.skcipher.base = {
 			.base.cra_name = "xts(aes)",
 			.base.cra_driver_name = "xts-aes-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = AES_BLOCK_SIZE,
@@ -251,7 +251,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	.alg.skcipher.base = {
 			.base.cra_name = "ctr(aes)",
 			.base.cra_driver_name = "ctr-aes-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = 1,
@@ -278,7 +278,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	.alg.skcipher.base = {
 			.base.cra_name = "ecb(sm4)",
 			.base.cra_driver_name = "ecb-sm4-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = SM4_BLOCK_SIZE,
@@ -303,7 +303,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	.alg.skcipher.base = {
 			.base.cra_name = "cbc(sm4)",
 			.base.cra_driver_name = "cbc-sm4-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = SM4_BLOCK_SIZE,
@@ -329,7 +329,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	.alg.skcipher.base = {
 			.base.cra_name = "xts(sm4)",
 			.base.cra_driver_name = "xts-sm4-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = SM4_BLOCK_SIZE,
@@ -355,7 +355,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	.alg.skcipher.base = {
 			.base.cra_name = "ctr(sm4)",
 			.base.cra_driver_name = "ctr-sm4-rk2",
-			.base.cra_priority = 300,
+			.base.cra_priority = RK2_CRYPTO_PRIORITY,
 			.base.cra_flags =
 			CRYPTO_ALG_ASYNC | CRYPTO_ALG_NEED_FALLBACK,
 			.base.cra_blocksize = 1,
@@ -395,7 +395,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 				.base = {
 					.cra_name = "md5",
 					.cra_driver_name = "rk2-md5",
-					.cra_priority = 300,
+					.cra_priority = RK2_CRYPTO_PRIORITY,
 					.cra_flags =
 					CRYPTO_ALG_ASYNC |
 					CRYPTO_ALG_NEED_FALLBACK,
@@ -430,7 +430,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 				.base = {
 					.cra_name = "sha1",
 					.cra_driver_name = "rk2-sha1",
-					.cra_priority = 300,
+					.cra_priority = RK2_CRYPTO_PRIORITY,
 					.cra_flags =
 					CRYPTO_ALG_ASYNC |
 					CRYPTO_ALG_NEED_FALLBACK,
@@ -464,7 +464,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 				.base = {
 					.cra_name = "sha224",
 					.cra_driver_name = "rk2-sha224",
-					.cra_priority = 300,
+					.cra_priority = RK2_CRYPTO_PRIORITY,
 					.cra_flags =
 					CRYPTO_ALG_ASYNC |
 					CRYPTO_ALG_NEED_FALLBACK,
@@ -498,7 +498,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 				.base = {
 					.cra_name = "sha256",
 					.cra_driver_name = "rk2-sha256",
-					.cra_priority = 300,
+					.cra_priority = RK2_CRYPTO_PRIORITY,
 					.cra_flags =
 					CRYPTO_ALG_ASYNC |
 					CRYPTO_ALG_NEED_FALLBACK,
@@ -532,7 +532,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 				.base = {
 					.cra_name = "sha384",
 					.cra_driver_name = "rk2-sha384",
-					.cra_priority = 300,
+					.cra_priority = RK2_CRYPTO_PRIORITY,
 					.cra_flags = CRYPTO_ALG_ASYNC |
 					CRYPTO_ALG_NEED_FALLBACK,
 					.cra_blocksize = SHA384_BLOCK_SIZE,
@@ -565,7 +565,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 				.base = {
 					.cra_name = "sha512",
 					.cra_driver_name = "rk2-sha512",
-					.cra_priority = 300,
+					.cra_priority = RK2_CRYPTO_PRIORITY,
 					.cra_flags =
 					CRYPTO_ALG_ASYNC |
 					CRYPTO_ALG_NEED_FALLBACK,
@@ -599,7 +599,7 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 				.base = {
 					.cra_name = "sm3",
 					.cra_driver_name = "rk2-sm3",
-					.cra_priority = 300,
+					.cra_priority = RK2_CRYPTO_PRIORITY,
 					.cra_flags =
 					CRYPTO_ALG_ASYNC |
 					CRYPTO_ALG_NEED_FALLBACK,
