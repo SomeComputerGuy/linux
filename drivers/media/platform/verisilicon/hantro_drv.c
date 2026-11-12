@@ -46,6 +46,22 @@ void *hantro_get_ctrl(struct hantro_ctx *ctx, u32 id)
 	return ctrl ? ctrl->p_cur.p : NULL;
 }
 
+/*
+ * The CAPTURE buffers of a decoder are checked against the CAPTURE format when
+ * they are queued, but the format can change while they are queued.
+ */
+static bool hantro_dec_buf_fits(struct hantro_ctx *ctx, struct vb2_buffer *buf)
+{
+	unsigned int i;
+
+	for (i = 0; i < ctx->dst_fmt.num_planes; i++) {
+		if (vb2_plane_size(buf, i) < ctx->dst_fmt.plane_fmt[i].sizeimage)
+			return false;
+	}
+
+	return true;
+}
+
 dma_addr_t hantro_get_ref(struct hantro_ctx *ctx, u64 ts)
 {
 	struct vb2_queue *q = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
@@ -251,21 +267,37 @@ void hantro_end_prepare_run(struct hantro_ctx *ctx)
 }
 
 /*
- * The CAPTURE buffers of a decoder are checked against the CAPTURE format when
- * they are queued, but the format can change while they are queued.
+ * The HEVC and VP9 decoders are programmed with the frame size of the SPS and
+ * of the frame header, and write a frame of that size into buffers that are
+ * made for the size of the formats. The other decoders are programmed with
+ * the size of the formats, or check the frame size themselves.
  */
-static bool hantro_dec_dst_buf_fits(struct hantro_ctx *ctx,
-				    struct vb2_v4l2_buffer *dst)
+static bool hantro_dec_frame_fits(struct hantro_ctx *ctx)
 {
-	unsigned int i;
+	const struct v4l2_ctrl_hevc_sps *sps;
+	const struct v4l2_ctrl_vp9_frame *frame;
+	u32 width, height;
 
-	for (i = 0; i < ctx->dst_fmt.num_planes; i++) {
-		if (vb2_plane_size(&dst->vb2_buf, i) <
-		    ctx->dst_fmt.plane_fmt[i].sizeimage)
-			return false;
+	switch (ctx->vpu_src_fmt->fourcc) {
+	case V4L2_PIX_FMT_HEVC_SLICE:
+		sps = hantro_get_ctrl(ctx, V4L2_CID_STATELESS_HEVC_SPS);
+		if (!sps)
+			return true;
+		width = sps->pic_width_in_luma_samples;
+		height = sps->pic_height_in_luma_samples;
+		break;
+	case V4L2_PIX_FMT_VP9_FRAME:
+		frame = hantro_get_ctrl(ctx, V4L2_CID_STATELESS_VP9_FRAME);
+		if (!frame)
+			return true;
+		width = frame->frame_width_minus_1 + 1;
+		height = frame->frame_height_minus_1 + 1;
+		break;
+	default:
+		return true;
 	}
 
-	return true;
+	return width <= ctx->ref_fmt.width && height <= ctx->ref_fmt.height;
 }
 
 static void device_run(void *priv)
@@ -305,7 +337,8 @@ static void device_run(void *priv)
 	 */
 	v4l2_ctrl_request_setup(src->vb2_buf.req_obj.req, &ctx->ctrl_handler);
 
-	if (!ctx->is_encoder && !hantro_dec_dst_buf_fits(ctx, dst))
+	if (!ctx->is_encoder &&
+	    (!hantro_dec_buf_fits(ctx, &dst->vb2_buf) || !hantro_dec_frame_fits(ctx)))
 		goto err_clk_disable;
 
 	if (!ctx->is_encoder)
