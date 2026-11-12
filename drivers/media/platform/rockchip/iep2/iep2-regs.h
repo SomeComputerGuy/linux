@@ -9,8 +9,8 @@
  * Author: Alpha Lin <alpha.lin@rock-chips.com>
  */
 
-#ifndef __ROCKCHIP_IEP_REGS_H__
-#define __ROCKCHIP_IEP_REGS_H__
+#ifndef __ROCKCHIP_IEP2_REGS_H__
+#define __ROCKCHIP_IEP2_REGS_H__
 
 #include <linux/bits.h>
 
@@ -194,4 +194,4 @@
 #define IEP2_RO_OSD_AREA_Y(i)		(0x0444 + ((i) * 8))
 #define IEP2_RO_MV_HIST_BIN(i)		(0x0480 + ((i) * 4))
 
-#endif /* __ROCKCHIP_IEP_REGS_H__ */
+#endif /* __ROCKCHIP_IEP2_REGS_H__ */

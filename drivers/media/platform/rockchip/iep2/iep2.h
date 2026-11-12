@@ -3,8 +3,8 @@
  * Rockchip IEP2 deinterlacer V4L2 mem2mem driver
  */
 
-#ifndef __ROCKCHIP_IEP_H__
-#define __ROCKCHIP_IEP_H__
+#ifndef __ROCKCHIP_IEP2_H__
+#define __ROCKCHIP_IEP2_H__
 
 #include <linux/clk.h>
 #include <linux/mutex.h>
@@ -19,7 +19,7 @@
 #include <media/v4l2-mem2mem.h>
 #include <media/videobuf2-v4l2.h>
 
-#define IEP_NAME		"rockchip-iep"
+#define IEP_NAME		"rockchip-iep2"
 
 /* Processing is done on 16x4 tiles */
 #define IEP_TILE_W		16
@@ -113,9 +113,6 @@ struct iep_ctx {
 
 	/* previous OUTPUT buffer, kept as temporal reference */
 	struct vb2_v4l2_buffer *prev;
-	/* timestamp of the previous OUTPUT buffer, for field-rate output */
-	u64 prev_ts;
-	bool prev_ts_valid;
 
 	/* buffers of the job in progress */
 	struct vb2_v4l2_buffer *job_src;
@@ -128,4 +125,4 @@ struct iep_ctx {
 	u32 cap_sequence;
 };
 
-#endif /* __ROCKCHIP_IEP_H__ */
+#endif /* __ROCKCHIP_IEP2_H__ */

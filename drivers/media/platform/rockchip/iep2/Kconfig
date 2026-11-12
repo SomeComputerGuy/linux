@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-config VIDEO_ROCKCHIP_IEP
+config VIDEO_ROCKCHIP_IEP2
 	tristate "Rockchip IEP2 deinterlacer"
 	depends on V4L_MEM2MEM_DRIVERS
 	depends on VIDEO_DEV
@@ -13,4 +13,4 @@ config VIDEO_ROCKCHIP_IEP
 	  intra-field (bob) or motion-adaptive interpolation.
 
 	  To compile this driver as a module, choose M here: the module
-	  will be called rockchip-iep.
+	  will be called rockchip-iep2.

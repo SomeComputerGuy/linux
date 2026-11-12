@@ -31,8 +31,8 @@
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-dma-contig.h>
 
-#include "iep.h"
-#include "iep-regs.h"
+#include "iep2.h"
+#include "iep2-regs.h"
 
 #define IEP_WATCHDOG_MS		500
 #define IEP_AUTOSUSPEND_MS	100
@@ -108,8 +108,15 @@ static enum v4l2_field iep_buf_field(struct iep_ctx *ctx,
 
 	if (field == V4L2_FIELD_ANY)
 		field = ctx->src_fmt.field;
+	/*
+	 * The temporal order of V4L2_FIELD_INTERLACED depends on the video
+	 * standard: bottom field first for 525-line (M/NTSC) video, top field
+	 * first for the others. A mem2mem device has no standard, so take the
+	 * height as a hint, as rcar_fdp1 does.
+	 */
 	if (field == V4L2_FIELD_INTERLACED)
-		field = V4L2_FIELD_INTERLACED_TB;
+		field = ctx->src_fmt.height < 576 ? V4L2_FIELD_INTERLACED_BT :
+						    V4L2_FIELD_INTERLACED_TB;
 
 	return field;
 }
@@ -317,47 +324,18 @@ static void iep_fail_job(struct iep_ctx *ctx)
 	v4l2_m2m_job_finish(ctx->iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
+/*
+ * Both CAPTURE buffers of a field-rate job carry the timestamp of the OUTPUT
+ * buffer (the queues are TIMESTAMP_COPY), as in rcar_fdp1 and ti-vpe.
+ */
 static void iep_set_dst_meta(struct iep_ctx *ctx, struct vb2_v4l2_buffer *src,
-			     struct vb2_v4l2_buffer *dst, u64 ts_offset)
+			     struct vb2_v4l2_buffer *dst)
 {
 	v4l2_m2m_buf_copy_metadata(src, dst);
-	dst->vb2_buf.timestamp += ts_offset;
 	dst->field = V4L2_FIELD_NONE;
 	dst->sequence = ctx->cap_sequence++;
 	vb2_set_plane_payload(&dst->vb2_buf, 0,
 			      ctx->dst_fmt.plane_fmt[0].sizeimage);
-}
-
-/*
- * In field-rate mode both CAPTURE buffers of a job come from one OUTPUT
- * buffer. The first carries the OUTPUT timestamp, the second one is placed
- * half a frame period later. The period is taken from real timestamps only:
- *  - the previous OUTPUT buffer of this stream, once there is one;
- *  - for the first frame after STREAMON, the next OUTPUT buffer, if
- *    userspace has queued it by the time the job starts.
- * If neither is available, or the timestamps do not increase, the offset is
- * 0 and both CAPTURE buffers carry the OUTPUT timestamp. The period is not
- * guessed, and VIDIOC_S_PARM cannot supply it because mem2mem devices other
- * than encoders do not implement it. Userspace that wants distinct
- * timestamps from the first frame on queues two OUTPUT buffers before the
- * later of the two STREAMON calls.
- *
- * Must be called after @src has been removed from the ready queue.
- */
-static u64 iep_second_field_offset(struct iep_ctx *ctx,
-				   struct vb2_v4l2_buffer *src)
-{
-	u64 ts = src->vb2_buf.timestamp;
-	struct vb2_v4l2_buffer *next;
-
-	if (ctx->prev_ts_valid)
-		return ts > ctx->prev_ts ? (ts - ctx->prev_ts) / 2 : 0;
-
-	next = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
-	if (next && next->vb2_buf.timestamp > ts)
-		return (next->vb2_buf.timestamp - ts) / 2;
-
-	return 0;
 }
 
 static void iep_device_run(void *priv)
@@ -370,7 +348,6 @@ static void iep_device_run(void *priv)
 	bool motion_adaptive = READ_ONCE(ctx->motion_adaptive);
 	bool field_rate = READ_ONCE(ctx->field_rate);
 	bool bff, first_frame;
-	u64 half_period = 0;
 	unsigned long flags;
 	u32 mode;
 	int ret;
@@ -426,14 +403,11 @@ static void iep_device_run(void *priv)
 		dst1 = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 		ctx->job_dst[1] = dst1;
 		ctx->job_ndst = 2;
-		half_period = iep_second_field_offset(ctx, src);
 	}
-	ctx->prev_ts = src->vb2_buf.timestamp;
-	ctx->prev_ts_valid = true;
 
-	iep_set_dst_meta(ctx, src, dst0, 0);
+	iep_set_dst_meta(ctx, src, dst0);
 	if (dst1)
-		iep_set_dst_meta(ctx, src, dst1, half_period);
+		iep_set_dst_meta(ctx, src, dst1);
 
 	dst_top = vb2_dma_contig_plane_dma_addr(&dst0->vb2_buf, 0);
 	dst_bot = dst_top;
@@ -539,10 +513,12 @@ static irqreturn_t iep_irq_thread(int irq, void *data)
 	u32 status;
 
 	/*
-	 * The hard IRQ handler has cleared busy, so the watchdog will not
-	 * complete this job even if it is already running.
+	 * The hard IRQ handler has cleared busy, so a watchdog that is already
+	 * running leaves this job alone. Wait for it all the same: if it only
+	 * got to look at busy after the next job had started, it would fail
+	 * that one. The watchdog does not wait for this thread.
 	 */
-	cancel_delayed_work(&iep->watchdog_work);
+	cancel_delayed_work_sync(&iep->watchdog_work);
 
 	spin_lock_irq(&iep->irq_lock);
 	status = iep->irq_status;
@@ -651,8 +627,18 @@ static int iep_buf_prepare(struct vb2_buffer *vb)
 	if (vb2_plane_size(vb, 0) < pix->plane_fmt[0].sizeimage)
 		return -EINVAL;
 
-	if (!V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type))
+	if (!V4L2_TYPE_IS_OUTPUT(vb->vb2_queue->type)) {
 		vb2_set_plane_payload(vb, 0, pix->plane_fmt[0].sizeimage);
+		return 0;
+	}
+
+	/* The payload must hold the whole image; the tail padding is optional */
+	if (vb2_get_plane_payload(vb, 0) <
+	    pix->plane_fmt[0].sizeimage - IEP_SRC_TAIL) {
+		dev_dbg(ctx->iep->dev, "OUTPUT payload %lu too small\n",
+			vb2_get_plane_payload(vb, 0));
+		return -EINVAL;
+	}
 
 	return 0;
 }
@@ -711,7 +697,6 @@ static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
 	}
 
 	ctx->out_sequence = 0;
-	ctx->prev_ts_valid = false;
 
 	ctx->md_cpu = dma_alloc_coherent(dev, IEP_MD_BUF_SIZE, &ctx->md_dma,
 					 GFP_KERNEL);
@@ -1035,9 +1020,10 @@ static int iep_s_ctrl(struct v4l2_ctrl *ctrl)
 		 * The output rate sets how many CAPTURE buffers a job takes,
 		 * which job_ready() and device_run() must agree on, so it is
 		 * fixed while streaming. The algorithm can change at any
-		 * time. Ioctls are serialised by iep->mutex.
+		 * time. Ioctls are serialised by iep->mutex. The handler is set
+		 * up in iep_open() before the m2m context exists.
 		 */
-		if (field_rate != ctx->field_rate &&
+		if (field_rate != ctx->field_rate && ctx->fh.m2m_ctx &&
 		    (vb2_is_streaming(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)) ||
 		     vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))))
 			return -EBUSY;
@@ -1178,6 +1164,7 @@ static const struct video_device iep_video_device = {
 	.fops = &iep_fops,
 	.ioctl_ops = &iep_ioctl_ops,
 	.minor = -1,
+	/* iep_dev is reference counted through v4l2_dev */
 	.release = video_device_release_empty,
 	.device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING,
 };
@@ -1202,13 +1189,36 @@ static int iep_runtime_resume(struct device *dev)
 	return clk_bulk_prepare_enable(iep->num_clks, iep->clks);
 }
 
+/*
+ * An open file keeps iep_dev, the m2m device and the struct device alive
+ * after the driver is unbound: the video device holds a reference to
+ * v4l2_dev, and v4l2_dev one to the struct device until it is released.
+ */
+static void iep_v4l2_release(struct v4l2_device *v4l2_dev)
+{
+	struct iep_dev *iep = container_of(v4l2_dev, struct iep_dev, v4l2_dev);
+
+	if (iep->m2m_dev)
+		v4l2_m2m_release(iep->m2m_dev);
+	v4l2_device_unregister(v4l2_dev);
+	mutex_destroy(&iep->mutex);
+	kfree(iep);
+}
+
+static void iep_put(void *data)
+{
+	struct iep_dev *iep = data;
+
+	v4l2_device_put(&iep->v4l2_dev);
+}
+
 static int iep_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct iep_dev *iep;
 	int irq, ret;
 
-	iep = devm_kzalloc(dev, sizeof(*iep), GFP_KERNEL);
+	iep = kzalloc_obj(*iep);
 	if (!iep)
 		return -ENOMEM;
 
@@ -1217,6 +1227,23 @@ static int iep_probe(struct platform_device *pdev)
 	mutex_init(&iep->mutex);
 	spin_lock_init(&iep->irq_lock);
 	INIT_DELAYED_WORK(&iep->watchdog_work, iep_watchdog);
+
+	ret = v4l2_device_register(dev, &iep->v4l2_dev);
+	if (ret) {
+		mutex_destroy(&iep->mutex);
+		kfree(iep);
+		return ret;
+	}
+	iep->v4l2_dev.release = iep_v4l2_release;
+
+	/*
+	 * Drop the initial reference through devres, so that it goes after
+	 * the interrupt handler, which is requested later, has been freed.
+	 */
+	ret = devm_add_action_or_reset(dev, iep_put, iep);
+	if (ret)
+		return ret;
+
 	platform_set_drvdata(pdev, iep);
 
 	iep->regs = devm_platform_ioremap_resource(pdev, 0);
@@ -1265,15 +1292,12 @@ static int iep_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_enable(dev);
 
-	ret = v4l2_device_register(dev, &iep->v4l2_dev);
-	if (ret)
-		goto err_pm;
-
 	iep->m2m_dev = v4l2_m2m_init(&iep_m2m_ops);
 	if (IS_ERR(iep->m2m_dev)) {
 		ret = PTR_ERR(iep->m2m_dev);
+		iep->m2m_dev = NULL;
 		v4l2_err(&iep->v4l2_dev, "failed to init mem2mem device\n");
-		goto err_v4l2;
+		goto err_pm;
 	}
 
 	iep->vfd.lock = &iep->mutex;
@@ -1283,17 +1307,11 @@ static int iep_probe(struct platform_device *pdev)
 	ret = video_register_device(&iep->vfd, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		v4l2_err(&iep->v4l2_dev, "failed to register video device\n");
-		goto err_m2m;
+		goto err_pm;
 	}
-
-	dev_info(dev, "registered as %s\n", video_device_node_name(&iep->vfd));
 
 	return 0;
 
-err_m2m:
-	v4l2_m2m_release(iep->m2m_dev);
-err_v4l2:
-	v4l2_device_unregister(&iep->v4l2_dev);
 err_pm:
 	pm_runtime_dont_use_autosuspend(dev);
 	pm_runtime_disable(dev);
@@ -1306,10 +1324,13 @@ static void iep_remove(struct platform_device *pdev)
 {
 	struct iep_dev *iep = platform_get_drvdata(pdev);
 
+	/*
+	 * Let a running job finish and keep the m2m core from starting new
+	 * ones; files that are still open only see -ENODEV from now on.
+	 */
+	v4l2_m2m_suspend(iep->m2m_dev);
 	video_unregister_device(&iep->vfd);
 	cancel_delayed_work_sync(&iep->watchdog_work);
-	v4l2_m2m_release(iep->m2m_dev);
-	v4l2_device_unregister(&iep->v4l2_dev);
 
 	/*
 	 * Make sure the clocks are off before devres puts them: disabling
@@ -1323,15 +1344,43 @@ static void iep_remove(struct platform_device *pdev)
 
 	if (iep->empty_domain)
 		iommu_domain_free(iep->empty_domain);
+	iep->empty_domain = NULL;
+}
+
+static int iep_suspend(struct device *dev)
+{
+	struct iep_dev *iep = dev_get_drvdata(dev);
+	int ret;
+
+	/* Wait for the running job, then power down */
+	v4l2_m2m_suspend(iep->m2m_dev);
+
+	ret = pm_runtime_force_suspend(dev);
+	if (ret)
+		v4l2_m2m_resume(iep->m2m_dev);
+
+	return ret;
+}
+
+static int iep_resume(struct device *dev)
+{
+	struct iep_dev *iep = dev_get_drvdata(dev);
+	int ret;
+
+	ret = pm_runtime_force_resume(dev);
+	/* On error, let the queued jobs fail rather than wait forever */
+	v4l2_m2m_resume(iep->m2m_dev);
+
+	return ret;
 }
 
 static const struct dev_pm_ops iep_pm_ops = {
-	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+	SYSTEM_SLEEP_PM_OPS(iep_suspend, iep_resume)
 	RUNTIME_PM_OPS(iep_runtime_suspend, iep_runtime_resume, NULL)
 };
 
 static const struct of_device_id iep_of_match[] = {
-	{ .compatible = "rockchip,rk3568-iep" },
+	{ .compatible = "rockchip,rk3568-iep2" },
 	{ /* sentinel */ }
 };
 MODULE_DEVICE_TABLE(of, iep_of_match);
