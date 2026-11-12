@@ -201,6 +201,46 @@ static void rk2_print(struct rk2_crypto_dev *rkc)
 }
 #endif
 
+static u32 rk2_bc_mode(const struct rk2_crypto_template *algt)
+{
+	return algt->rk2_mode & RK2_CRYPTO_MODE_MASK;
+}
+
+static bool rk2_is_aes(const struct rk2_crypto_template *algt)
+{
+	return (algt->rk2_mode & RK2_CRYPTO_ALGO_MASK) == RK2_CRYPTO_AES;
+}
+
+/*
+ * Add @blocks to the 128-bit big-endian counter block @ctr, the way the
+ * ctr template advances it, so a request split over several DMA runs and
+ * the IV handed back to the caller continue the same key stream.
+ */
+static void rk2_ctr_add(u8 *ctr, u32 blocks)
+{
+	u64 carry = blocks;
+	int i;
+
+	for (i = AES_BLOCK_SIZE - 4; i >= 0 && carry; i -= 4) {
+		carry += get_unaligned_be32(ctr + i);
+		put_unaligned_be32(lower_32_bits(carry), ctr + i);
+		carry >>= 32;
+	}
+}
+
+/*
+ * The hardware counter is only known to be correct while the low 32 bits
+ * do not wrap within one request; send the rare wrapping request to the
+ * fallback rather than rely on how wide the hardware increment is.
+ */
+static bool rk2_ctr_wraps(struct skcipher_request *req)
+{
+	u32 blocks = DIV_ROUND_UP(req->cryptlen, AES_BLOCK_SIZE);
+	u32 low = get_unaligned_be32(req->iv + AES_BLOCK_SIZE - 4);
+
+	return (u64)low + blocks - 1 > U32_MAX;
+}
+
 static int rk2_cipher_need_fallback(struct skcipher_request *req)
 {
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(req);
@@ -215,11 +255,24 @@ static int rk2_cipher_need_fallback(struct skcipher_request *req)
 		return true;
 
 	/*
+	 * CTR is a stream mode (blocksize 1), but the engine only runs whole
+	 * blocks, and the counter is advanced in software between two DMA
+	 * runs: every run, the last one included, must be whole blocks.
+	 */
+	if (rk2_bc_mode(algt) == RK2_CRYPTO_MODE_CTR) {
+		bs = AES_BLOCK_SIZE;
+		if (req->cryptlen % bs || rk2_ctr_wraps(req)) {
+			atomic_long_inc(&algt->stat_fb_len);
+			return true;
+		}
+	}
+
+	/*
 	 * The hardware XTS implementation programs the tweak once before
 	 * DMA starts and cannot update it at SG boundaries. Restrict to
 	 * exactly one source and one destination SG entry.
 	 */
-	if (algt->rk2_mode == RK2_CRYPTO_AES_XTS) {
+	if (rk2_bc_mode(algt) == RK2_CRYPTO_XTS) {
 		if (sg_nents_for_len(req->src, req->cryptlen) != 1)
 			return true;
 		if (sg_nents_for_len(req->dst, req->cryptlen) != 1)
@@ -303,6 +356,7 @@ static int rk2_cipher_handle_req(struct skcipher_request *req)
 	struct rk2_crypto_dev *rkc;
 	struct crypto_engine *engine;
 
+	/* XTS with two AES-192 keys has no hardware key layout */
 	if (algt->rk2_mode == RK2_CRYPTO_AES_XTS && ctx->keylen == AES_KEYSIZE_192 * 2)
 		return rk2_cipher_fallback(req);
 
@@ -396,6 +450,69 @@ int rk2_aes_xts_setkey(struct crypto_skcipher *cipher, const u8 *key,
 	return err;
 }
 
+static int rk2_cipher_store_key(struct crypto_skcipher *cipher,
+				const u8 *key, unsigned int keylen)
+{
+	struct rk2_cipher_ctx *ctx = crypto_skcipher_ctx(cipher);
+	int err;
+
+	ctx->keylen = keylen;
+	memcpy(ctx->key, key, keylen);
+
+	crypto_skcipher_clear_flags(ctx->fallback_tfm, CRYPTO_TFM_REQ_MASK);
+	crypto_skcipher_set_flags(ctx->fallback_tfm,
+				  crypto_skcipher_get_flags(cipher) &
+				  CRYPTO_TFM_REQ_MASK);
+
+	err = crypto_skcipher_setkey(ctx->fallback_tfm, key, keylen);
+	if (err) {
+		memzero_explicit(ctx->key, keylen);
+		ctx->keylen = 0;
+	}
+
+	return err;
+}
+
+/**
+ * rk2_sm4_setkey() - Configure the key for SM4 ECB/CBC/CTR
+ * @cipher: The crypto skcipher handle.
+ * @key: Buffer containing the raw key material.
+ * @keylen: Length of the key in bytes, must be SM4_KEY_SIZE.
+ *
+ * Return: 0 on success, or a negative error code on failure.
+ */
+int rk2_sm4_setkey(struct crypto_skcipher *cipher, const u8 *key,
+		   unsigned int keylen)
+{
+	if (keylen != SM4_KEY_SIZE)
+		return -EINVAL;
+
+	return rk2_cipher_store_key(cipher, key, keylen);
+}
+
+/**
+ * rk2_sm4_xts_setkey() - Configure the two keys for SM4-XTS
+ * @cipher: The crypto skcipher handle.
+ * @key: Buffer containing the data key followed by the tweak key.
+ * @keylen: Total length of the key in bytes, must be 2 * SM4_KEY_SIZE.
+ *
+ * Return: 0 on success, or a negative error code on failure.
+ */
+int rk2_sm4_xts_setkey(struct crypto_skcipher *cipher, const u8 *key,
+		       unsigned int keylen)
+{
+	int err;
+
+	if (keylen != 2 * SM4_KEY_SIZE)
+		return -EINVAL;
+
+	err = xts_verify_key(cipher, key, keylen);
+	if (err)
+		return err;
+
+	return rk2_cipher_store_key(cipher, key, keylen);
+}
+
 /**
  * rk2_skcipher_encrypt() - General skcipher encryption entry point
  * @req: The skcipher request structure.
@@ -462,7 +579,10 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 	struct rk2_crypto_lli *dd = &rkc->tl[0];
 	struct scatterlist *sgs, *sgd;
 	int ivsize = crypto_skcipher_ivsize(tfm);
-	bool update_iv = ivsize && areq->iv && algt->rk2_mode != RK2_CRYPTO_AES_XTS;
+	bool is_xts = rk2_bc_mode(algt) == RK2_CRYPTO_XTS;
+	bool is_ctr = rk2_bc_mode(algt) == RK2_CRYPTO_MODE_CTR;
+	/* CBC: the next IV is the last ciphertext block of this run */
+	bool update_iv = ivsize && areq->iv && !is_xts && !is_ctr;
 	unsigned int len = areq->cryptlen;
 	unsigned int this_len, todo, offset;
 	unsigned long timeout = 0;
@@ -470,32 +590,18 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 	u32 m;
 
 	m = rctx->mode | RK2_CRYPTO_ENABLE;
-	if (algt->rk2_mode == RK2_CRYPTO_AES_XTS) {
-		switch (ctx->keylen) {
-		case AES_KEYSIZE_128 * 2:
+	/* SM4 has a single key size, the key_size field applies to AES only */
+	if (rk2_is_aes(algt)) {
+		/* XTS: two keys of this size; no AES-192 key layout for XTS */
+		unsigned int klen = is_xts ? ctx->keylen / 2 : ctx->keylen;
+
+		if (klen == AES_KEYSIZE_128) {
 			m |= RK2_CRYPTO_AES_128BIT_key;
-			break;
-		case AES_KEYSIZE_256 * 2:
-			m |= RK2_CRYPTO_AES_256BIT_key;
-			break;
-		default:
-			dev_err(rkc->dev, "Invalid key length %u\n",
-				ctx->keylen);
-			err = -EINVAL;
-			goto exit_no_pm;
-		}
-	} else {
-		switch (ctx->keylen) {
-		case AES_KEYSIZE_128:
-			m |= RK2_CRYPTO_AES_128BIT_key;
-			break;
-		case AES_KEYSIZE_192:
+		} else if (klen == AES_KEYSIZE_192 && !is_xts) {
 			m |= RK2_CRYPTO_AES_192BIT_key;
-			break;
-		case AES_KEYSIZE_256:
+		} else if (klen == AES_KEYSIZE_256) {
 			m |= RK2_CRYPTO_AES_256BIT_key;
-			break;
-		default:
+		} else {
 			dev_err(rkc->dev, "Invalid key length %u\n",
 				ctx->keylen);
 			err = -EINVAL;
@@ -566,7 +672,7 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 		err = 0;
 		writel(m, rkc->reg + RK2_CRYPTO_BC_CTL);
 
-		if (algt->rk2_mode == RK2_CRYPTO_AES_XTS) {
+		if (is_xts) {
 			for (i = 0; i < ctx->keylen / 8; i++) {
 				writel(get_unaligned_be32(ctx->key + i * 4),
 				       rkc->reg + RK2_CRYPTO_KEY0 + i * 4);
@@ -656,6 +762,9 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 			rk2_crypto_reset_engine(rkc);
 			goto exit;
 		}
+
+		if (is_ctr && areq->iv)
+			rk2_ctr_add(areq->iv, todo / AES_BLOCK_SIZE);
 
 		if (update_iv) {
 			offset = this_len - ivsize;
