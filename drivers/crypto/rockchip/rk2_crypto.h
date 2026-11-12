@@ -16,6 +16,7 @@
 #include <crypto/sha1.h>
 #include <crypto/sha2.h>
 #include <crypto/sm3.h>
+#include <crypto/sm4.h>
 #include <linux/clk.h>
 #include <linux/completion.h>
 #include <linux/debugfs.h>
@@ -68,9 +69,13 @@
 
 #define RK2_CRYPTO_BC_CTL		0x0044
 #define RK2_CRYPTO_AES			(0 << 8)
+#define RK2_CRYPTO_SM4			(1 << 8)
+#define RK2_CRYPTO_ALGO_MASK		(3 << 8)
 #define RK2_CRYPTO_MODE_ECB		(0 << 4)
 #define RK2_CRYPTO_MODE_CBC		(1 << 4)
+#define RK2_CRYPTO_MODE_CTR		(3 << 4)
 #define RK2_CRYPTO_XTS			(6 << 4)
+#define RK2_CRYPTO_MODE_MASK		(0xf << 4)
 
 #define RK2_CRYPTO_HASH_CTL		0x0048
 #define RK2_CRYPTO_HW_PAD		BIT(2)
@@ -85,6 +90,11 @@
 #define RK2_CRYPTO_AES_ECB		(RK2_CRYPTO_AES | RK2_CRYPTO_MODE_ECB)
 #define RK2_CRYPTO_AES_CBC		(RK2_CRYPTO_AES | RK2_CRYPTO_MODE_CBC)
 #define RK2_CRYPTO_AES_XTS		(RK2_CRYPTO_AES | RK2_CRYPTO_XTS)
+#define RK2_CRYPTO_AES_CTR		(RK2_CRYPTO_AES | RK2_CRYPTO_MODE_CTR)
+#define RK2_CRYPTO_SM4_ECB		(RK2_CRYPTO_SM4 | RK2_CRYPTO_MODE_ECB)
+#define RK2_CRYPTO_SM4_CBC		(RK2_CRYPTO_SM4 | RK2_CRYPTO_MODE_CBC)
+#define RK2_CRYPTO_SM4_XTS		(RK2_CRYPTO_SM4 | RK2_CRYPTO_XTS)
+#define RK2_CRYPTO_SM4_CTR		(RK2_CRYPTO_SM4 | RK2_CRYPTO_MODE_CTR)
 #define RK2_CRYPTO_AES_128BIT_key	(0 << 2)
 #define RK2_CRYPTO_AES_192BIT_key	(1 << 2)
 #define RK2_CRYPTO_AES_256BIT_key	(2 << 2)
@@ -239,6 +249,10 @@ void rk2_cipher_tfm_exit(struct crypto_skcipher *tfm);
 int rk2_aes_setkey(struct crypto_skcipher *cipher, const u8 *key,
 		   unsigned int keylen);
 int rk2_aes_xts_setkey(struct crypto_skcipher *cipher, const u8 *key,
+		       unsigned int keylen);
+int rk2_sm4_setkey(struct crypto_skcipher *cipher, const u8 *key,
+		   unsigned int keylen);
+int rk2_sm4_xts_setkey(struct crypto_skcipher *cipher, const u8 *key,
 		       unsigned int keylen);
 int rk2_skcipher_encrypt(struct skcipher_request *req);
 int rk2_skcipher_decrypt(struct skcipher_request *req);
