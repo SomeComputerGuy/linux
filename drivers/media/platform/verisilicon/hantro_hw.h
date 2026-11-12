@@ -264,6 +264,15 @@ struct hantro_mpeg4_dec_hw_ctx {
 };
 
 /**
+ * struct hantro_vc1_dec_hw_ctx
+ *
+ * @bitplanes:		Bitplanes of the picture header
+ */
+struct hantro_vc1_dec_hw_ctx {
+	struct hantro_aux_buf bitplanes;
+};
+
+/**
  * struct hantro_vp8_dec_hw_ctx
  *
  * @segment_map:	Segment map buffer.
@@ -694,6 +703,25 @@ hantro_mpeg4_mv_size(unsigned int width, unsigned int height)
 	return 16 * MB_WIDTH(width) * MB_HEIGHT(height);
 }
 
+static inline size_t
+hantro_vc1_mv_field_offset(unsigned int width, unsigned int height)
+{
+	/* 2 vectors of 32 bits per macroblock of the top field */
+	return 8 * ALIGN(MB_WIDTH(width) * DIV_ROUND_UP(MB_HEIGHT(height), 2), 4);
+}
+
+static inline size_t
+hantro_vc1_mv_size(unsigned int width, unsigned int height)
+{
+	/*
+	 * The VC-1 decoder stores the motion vectors of the P pictures for the
+	 * direct mode of the B pictures which use them as backward reference,
+	 * after the NV12 picture: those of the bottom field follow those of
+	 * the top field, the hardware writes them in groups of 8 macroblocks.
+	 */
+	return 2 * hantro_vc1_mv_field_offset(width, height) + 64;
+}
+
 size_t hantro_g2_chroma_offset(struct hantro_ctx *ctx);
 size_t hantro_g2_motion_vectors_offset(struct hantro_ctx *ctx);
 size_t hantro_g2_luma_compress_offset(struct hantro_ctx *ctx);
@@ -716,6 +744,10 @@ void hantro_mpeg4_dec_copy_qtable(u8 *qtable,
 u32 hantro_mpeg4_direct_ratio(s32 num, s32 den);
 int hantro_mpeg4_dec_init(struct hantro_ctx *ctx);
 void hantro_mpeg4_dec_exit(struct hantro_ctx *ctx);
+
+int rockchip_vpu2_vc1_dec_run(struct hantro_ctx *ctx);
+int hantro_vc1_dec_init(struct hantro_ctx *ctx);
+void hantro_vc1_dec_exit(struct hantro_ctx *ctx);
 
 int hantro_g1_vp8_dec_run(struct hantro_ctx *ctx);
 int rockchip_vpu2_vp8_dec_run(struct hantro_ctx *ctx);
