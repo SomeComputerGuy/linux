@@ -50,17 +50,19 @@ static bool rk2_ahash_need_fallback(struct ahash_request *areq)
 		return true;
 	}
 
+	/*
+	 * Only the single entry that holds the nbytes of the request is
+	 * handed to the DMA, so only that entry is checked; entries after it
+	 * in the caller's list are never touched.
+	 */
 	sg = areq->src;
-	while (sg) {
-		if (!IS_ALIGNED(sg->offset, sizeof(u32))) {
-			atomic_long_inc(&algt->stat_fb_align);
-			return true;
-		}
-		if (sg->length % 4) {
-			atomic_long_inc(&algt->stat_fb_sglen);
-			return true;
-		}
-		sg = sg_next(sg);
+	if (!IS_ALIGNED(sg->offset, sizeof(u32))) {
+		atomic_long_inc(&algt->stat_fb_align);
+		return true;
+	}
+	if (!IS_ALIGNED(areq->nbytes, sizeof(u32))) {
+		atomic_long_inc(&algt->stat_fb_sglen);
+		return true;
 	}
 	return false;
 }
@@ -391,8 +393,13 @@ int rk2_hash_run(struct crypto_engine *engine, void *breq)
 	 * hardware padding limitations (HW_PAD). Therefore, we are guaranteed
 	 * to only process a single scatterlist element here.
 	 */
+	/*
+	 * The entry may be longer than the request: feed exactly nbytes, the
+	 * length the padding engine was given in CH0_PC_LEN_0. Pushing more
+	 * would stall the DMA once the hash engine stops taking data.
+	 */
 	dd->src_addr = cpu_to_le32(lower_32_bits(sg_dma_address(sgs)));
-	dd->src_len  = cpu_to_le32(sg_dma_len(sgs));
+	dd->src_len  = cpu_to_le32(min(sg_dma_len(sgs), areq->nbytes));
 	dd->dst_addr = 0;
 	dd->dst_len  = 0;
 	dd->iv       = 0;
