@@ -688,6 +688,7 @@ config CRYPTO_DEV_ROCKCHIP2
 	depends on PM
 	select CRYPTO_AES
 	select CRYPTO_CBC
+	select CRYPTO_CTR
 	select CRYPTO_ECB
 	select CRYPTO_ENGINE
 	select CRYPTO_HASH
@@ -697,6 +698,7 @@ config CRYPTO_DEV_ROCKCHIP2
 	select CRYPTO_SHA512
 	select CRYPTO_SKCIPHER
 	select CRYPTO_SM3
+	select CRYPTO_SM4_GENERIC
 	select CRYPTO_XTS
 	help
 	  This driver interfaces with the hardware crypto offloader present
