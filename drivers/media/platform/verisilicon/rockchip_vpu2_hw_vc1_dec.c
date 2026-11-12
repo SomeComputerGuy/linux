@@ -717,7 +717,8 @@ int rockchip_vpu2_vc1_dec_run(struct hantro_ctx *ctx)
 	      VDPU_REG_FAST_UVMC_E(r.ep->flags & V4L2_VC1_ENTRYPOINT_HEADER_FLAG_FASTUVMC) |
 	      VDPU_REG_TRANSDCTAB(pic->flags & V4L2_VC1_PICTURE_LAYER_FLAG_TRANSDCTAB) |
 	      VDPU_REG_TRANSACFRM(pic->transacfrm) |
-	      VDPU_REG_TRANSACFRM2(pic->transacfrm2) |
+	      /* TRANSACFRM2 is only coded in I and BI pictures */
+	      VDPU_REG_TRANSACFRM2(r.inter ? pic->transacfrm : pic->transacfrm2) |
 	      VDPU_REG_MB_MODE_TAB(pic->mbmodetab) |
 	      VDPU_REG_2MV_BLK_PAT_TAB(pic->twomvbptab) |
 	      VDPU_REG_4MV_BLK_PAT_TAB(pic->fourmvbptab);
@@ -779,7 +780,7 @@ int rockchip_vpu2_vc1_dec_run(struct hantro_ctx *ctx)
 	      VDPU_REG_MV_ACCURACY_FWD(!(r.inter &&
 					 (r.mvmode == V4L2_VC1_MVMODE_1MV_HPEL ||
 					  r.mvmode == V4L2_VC1_MVMODE_1MV_HPEL_BILIN))) |
-	      VDPU_REG_MPEG4_VC1_RC(!(pic->flags & V4L2_VC1_PICTURE_LAYER_FLAG_RNDCTRL)) |
+	      VDPU_REG_MPEG4_VC1_RC(pic->flags & V4L2_VC1_PICTURE_LAYER_FLAG_RNDCTRL) |
 	      VDPU_REG_PREV_ANC_TYPE(prev_inter);
 	if (r.advanced)
 		reg |= VDPU_REG_PIC_HEADER_LEN(pic->data_bit_offset +
