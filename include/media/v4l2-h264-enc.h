@@ -138,5 +138,7 @@ int v4l2_h264_enc_step(struct v4l2_h264_enc *enc,
 		       struct vb2_v4l2_buffer *buffer);
 int v4l2_h264_enc_complete(struct v4l2_h264_enc *enc,
 			   struct vb2_v4l2_buffer *buffer);
+bool v4l2_h264_enc_reencode(struct v4l2_h264_enc *enc,
+			    unsigned int bytesused);
 
 #endif
