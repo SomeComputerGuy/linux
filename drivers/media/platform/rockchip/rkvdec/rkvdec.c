@@ -116,6 +116,12 @@ static u64 vdpu381_colmv_size(u32 fourcc, u32 width, u32 height)
 	if (fourcc == V4L2_PIX_FMT_H264_SLICE)
 		return vdpu381_colmv_seg_size(width, height, 16, 4, 16);
 
+	/* The HEVC CTU size is not known here: take the largest */
+	if (fourcc == V4L2_PIX_FMT_HEVC_SLICE)
+		return max3(vdpu381_colmv_seg_size(width, height, 16, 16, 16),
+			    vdpu381_colmv_seg_size(width, height, 32, 16, 16),
+			    vdpu381_colmv_seg_size(width, height, 64, 16, 16));
+
 	return rkvdec_colmv_size(fourcc, width, height);
 }
 
