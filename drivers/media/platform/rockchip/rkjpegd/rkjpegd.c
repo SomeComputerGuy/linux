@@ -56,17 +56,25 @@ static void rkjpegd_set_out_colorimetry(struct v4l2_pix_format_mplane *pix)
 	}
 }
 
-/* The hardware writes whole 16x16 blocks: pad the frame accordingly */
+/*
+ * The hardware writes whole 16x16 blocks, and whole 32 pixel wide MCUs for
+ * 4:1:1: pad the frame accordingly.
+ */
 static void rkjpegd_fill_cap_fmt(struct rkjpegd_ctx *ctx,
 				 struct v4l2_pix_format_mplane *pix,
 				 u32 fourcc, u32 width, u32 height)
 {
 	const struct v4l2_pix_format_mplane *out = &ctx->out_fmt;
+	u32 align = RKJPEGD_ALIGN;
+
+	if (ctx->subsampling == V4L2_JPEG_CHROMA_SUBSAMPLING_411)
+		align = 32;
 
 	width = clamp(width, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
-	height = clamp(height, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
+	height = clamp(height, RKJPEGD_MIN_SIZE,
+		       min(RKJPEGD_MAX_SIZE, RKJPEGD_MAX_AREA / width));
 
-	v4l2_fill_pixfmt_mp(pix, fourcc, ALIGN(width, RKJPEGD_ALIGN),
+	v4l2_fill_pixfmt_mp(pix, fourcc, ALIGN(width, align),
 			    ALIGN(height, RKJPEGD_ALIGN));
 	pix->field = V4L2_FIELD_NONE;
 	pix->colorspace = out->colorspace;
@@ -82,7 +90,8 @@ static void rkjpegd_fill_out_fmt(struct v4l2_pix_format_mplane *pix)
 
 	pix->pixelformat = V4L2_PIX_FMT_JPEG;
 	pix->width = clamp(pix->width, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
-	pix->height = clamp(pix->height, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
+	pix->height = clamp(pix->height, RKJPEGD_MIN_SIZE,
+			    min(RKJPEGD_MAX_SIZE, RKJPEGD_MAX_AREA / pix->width));
 	pix->num_planes = 1;
 	pix->flags = 0;
 	rkjpegd_set_out_colorimetry(pix);
@@ -111,10 +120,10 @@ static void rkjpegd_apply_header(struct rkjpegd_ctx *ctx,
 	    !rkjpegd_cap_fourcc_valid(fourcc, hdr->subsampling))
 		fourcc = rkjpegd_native_fourcc(hdr->subsampling);
 
+	ctx->subsampling = hdr->subsampling;
 	rkjpegd_fill_cap_fmt(ctx, &ctx->cap_fmt, fourcc, hdr->width, hdr->height);
 	ctx->visible_width = hdr->width;
 	ctx->visible_height = hdr->height;
-	ctx->subsampling = hdr->subsampling;
 	ctx->header_known = true;
 }
 

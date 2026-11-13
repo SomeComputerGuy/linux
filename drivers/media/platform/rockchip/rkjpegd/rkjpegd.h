@@ -136,7 +136,9 @@
 					 RKJPEGD_HTBL_VALUE_SIZE)
 
 #define RKJPEGD_MIN_SIZE		1
-#define RKJPEGD_MAX_SIZE		16384
+#define RKJPEGD_MAX_SIZE		65535
+/* frame area limit: keeps the CAPTURE buffer within the 32-bit IOVA space */
+#define RKJPEGD_MAX_AREA		(16384 * 16384)
 #define RKJPEGD_DEF_WIDTH		1920
 #define RKJPEGD_DEF_HEIGHT		1080
 #define RKJPEGD_ALIGN			16
