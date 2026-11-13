@@ -47,6 +47,22 @@ void *hantro_get_ctrl(struct hantro_ctx *ctx, u32 id)
 	return ctrl ? ctrl->p_cur.p : NULL;
 }
 
+/*
+ * The CAPTURE buffers of a decoder are checked against the CAPTURE format when
+ * they are queued, but the format can change while they are queued.
+ */
+static bool hantro_dec_buf_fits(struct hantro_ctx *ctx, struct vb2_buffer *buf)
+{
+	unsigned int i;
+
+	for (i = 0; i < ctx->dst_fmt.num_planes; i++) {
+		if (vb2_plane_size(buf, i) < ctx->dst_fmt.plane_fmt[i].sizeimage)
+			return false;
+	}
+
+	return true;
+}
+
 dma_addr_t hantro_get_ref(struct hantro_ctx *ctx, u64 ts)
 {
 	struct vb2_queue *q = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
@@ -252,24 +268,6 @@ void hantro_end_prepare_run(struct hantro_ctx *ctx)
 }
 
 /*
- * The CAPTURE buffers of a decoder are checked against the CAPTURE format when
- * they are queued, but the format can change while they are queued.
- */
-static bool hantro_dec_dst_buf_fits(struct hantro_ctx *ctx,
-				    struct vb2_v4l2_buffer *dst)
-{
-	unsigned int i;
-
-	for (i = 0; i < ctx->dst_fmt.num_planes; i++) {
-		if (vb2_plane_size(&dst->vb2_buf, i) <
-		    ctx->dst_fmt.plane_fmt[i].sizeimage)
-			return false;
-	}
-
-	return true;
-}
-
-/*
  * The HEVC and VP9 decoders are programmed with the frame size of the SPS and
  * of the frame header, and write a frame of that size into buffers that are
  * made for the size of the formats. The other decoders are programmed with
@@ -341,7 +339,7 @@ static void device_run(void *priv)
 	v4l2_ctrl_request_setup(src->vb2_buf.req_obj.req, &ctx->ctrl_handler);
 
 	if (!ctx->is_encoder &&
-	    (!hantro_dec_dst_buf_fits(ctx, dst) || !hantro_dec_frame_fits(ctx)))
+	    (!hantro_dec_buf_fits(ctx, &dst->vb2_buf) || !hantro_dec_frame_fits(ctx)))
 		goto err_clk_disable;
 
 	if (ctx->codec_ops->run(ctx))
