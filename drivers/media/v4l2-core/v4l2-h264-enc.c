@@ -1390,6 +1390,42 @@ int v4l2_h264_enc_complete(struct v4l2_h264_enc *enc,
 }
 EXPORT_SYMBOL_GPL(v4l2_h264_enc_complete);
 
+/**
+ * v4l2_h264_enc_reencode() - decide on encoding the picture a second time
+ * @enc: the core context
+ * @bytesused: size of the encoded picture in bytes, headers included
+ *
+ * For drivers whose hardware writes the slice header and can encode the
+ * same picture again: called after the hardware finished the picture and
+ * before v4l2_h264_enc_complete(). In the CBR and VBR modes a picture far
+ * above its size target is encoded again with a higher QP (see
+ * v4l2_enc_cbr_reencode()): on true, @enc->rc.qp holds that QP and the
+ * driver encodes the picture again, with the same headers.
+ *
+ * Return: true if the picture is to be encoded again.
+ */
+bool v4l2_h264_enc_reencode(struct v4l2_h264_enc *enc, unsigned int bytesused)
+{
+	struct v4l2_h264_enc_state *state = &enc->state_active;
+	struct v4l2_h264_enc_rc *rc = &enc->rc;
+
+	if (!(enc->flags & V4L2_H264_ENC_FLAG_HW_SLICE_HEADER) || !rc->mode ||
+	    (rc->mode->type != V4L2_H264_ENC_RC_TYPE_CBR &&
+	     rc->mode->type != V4L2_H264_ENC_RC_TYPE_VBR))
+		return false;
+
+	if (!v4l2_enc_cbr_reencode(&rc->cbr, (u64)bytesused * 8,
+				   &state->timeperframe, rc->qp,
+				   min(state->qp_max, 51U)))
+		return false;
+
+	rc->qp = clamp_t(int, v4l2_enc_cbr_qp(&rc->cbr), state->qp_min,
+			 state->qp_max);
+
+	return true;
+}
+EXPORT_SYMBOL_GPL(v4l2_h264_enc_reencode);
+
 MODULE_DESCRIPTION("V4L2 H.264 Encode Core");
 MODULE_AUTHOR("Paul Kocialkowski <paulk@sys-base.io>");
 MODULE_LICENSE("GPL");
