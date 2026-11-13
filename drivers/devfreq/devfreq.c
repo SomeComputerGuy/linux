@@ -410,11 +410,11 @@ int devfreq_update_target(struct devfreq *devfreq, unsigned long freq)
 
 	/*
 	 * The device may be powered down while it is suspended. Leave it
-	 * alone, devfreq_resume_device() does the update.
+	 * alone, devfreq_resume_device() does the update. A passive device
+	 * (freq set) still follows its parent, as exynos-bus needs.
 	 */
-	if (devfreq->suspended) {
+	if (devfreq->suspended && !freq) {
 		devfreq->update_pending = true;
-		devfreq->pending_freq = freq;
 		return 0;
 	}
 
@@ -1186,8 +1186,17 @@ int devfreq_suspend_device(struct devfreq *devfreq)
 		resume_freq = devfreq->previous_freq;
 		ret = devfreq_set_target(devfreq, devfreq->suspend_freq, 0);
 		devfreq->resume_freq = resume_freq;
+		if (ret)
+			devfreq->suspended = false;
 	}
 	mutex_unlock(&devfreq->lock);
+
+	if (ret) {
+		atomic_dec(&devfreq->suspend_count);
+		if (devfreq->governor)
+			devfreq->governor->event_handler(devfreq,
+						DEVFREQ_GOV_RESUME, NULL);
+	}
 
 	return ret;
 }
@@ -1203,7 +1212,8 @@ EXPORT_SYMBOL(devfreq_suspend_device);
  */
 int devfreq_resume_device(struct devfreq *devfreq)
 {
-	int ret;
+	unsigned long min_freq, max_freq;
+	int ret, err;
 
 	if (!devfreq)
 		return -EINVAL;
@@ -1214,28 +1224,26 @@ int devfreq_resume_device(struct devfreq *devfreq)
 	mutex_lock(&devfreq->lock);
 	devfreq->suspended = false;
 	ret = 0;
-	if (devfreq->update_pending && devfreq->governor) {
-		/*
-		 * Run the update deferred while suspended. It takes the
-		 * limits set meanwhile into account, unlike resume_freq.
-		 */
-		devfreq->update_pending = false;
-		ret = devfreq_update_target(devfreq, devfreq->pending_freq);
-	} else if (devfreq->resume_freq) {
-		ret = devfreq_set_target(devfreq, devfreq->resume_freq, 0);
+	if (devfreq->resume_freq) {
+		/* Limits may have changed while suspended */
+		devfreq_get_freq_range(devfreq, &min_freq, &max_freq);
+		ret = devfreq_set_target(devfreq,
+					 clamp(devfreq->resume_freq, min_freq, max_freq), 0);
 	}
+	/* Run the update deferred while suspended */
+	if (!ret && devfreq->update_pending && devfreq->governor)
+		ret = devfreq_update_target(devfreq, 0);
+	devfreq->update_pending = false;
 	mutex_unlock(&devfreq->lock);
-	if (ret)
-		return ret;
 
 	if (devfreq->governor) {
-		ret = devfreq->governor->event_handler(devfreq,
+		err = devfreq->governor->event_handler(devfreq,
 					DEVFREQ_GOV_RESUME, NULL);
-		if (ret)
-			return ret;
+		if (!ret)
+			ret = err;
 	}
 
-	return 0;
+	return ret;
 }
 EXPORT_SYMBOL(devfreq_resume_device);
 

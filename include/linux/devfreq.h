@@ -170,7 +170,6 @@ struct devfreq_stats {
  * @suspended:	 the device is suspended, frequency updates are deferred
  *		 until it is resumed. Protected by @lock.
  * @update_pending:	 a frequency update was deferred while suspended.
- * @pending_freq:	 the frequency argument of the deferred update.
  * @stats:	Statistics of devfreq device behavior
  * @transition_notifier_list: list head of DEVFREQ_TRANSITION_NOTIFIER notifier
  * @cdev:	Cooling device pointer if the devfreq has cooling property
@@ -216,7 +215,6 @@ struct devfreq {
 	atomic_t suspend_count;
 	bool suspended;
 	bool update_pending;
-	unsigned long pending_freq;
 
 	/* information for device frequency transitions */
 	struct devfreq_stats stats;
