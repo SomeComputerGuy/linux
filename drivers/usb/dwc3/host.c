@@ -76,18 +76,13 @@ static void dwc3_xhci_plat_start(struct usb_hcd *hcd)
 	dwc3_enable_susphy(dwc, true);
 }
 
-/*
- * dwc3_suspend_common() powers the core off for system suspend in host mode
- * when the controller may not wake the system. The xHCI registers and its
- * saved internal state are gone then: tell xhci-plat, so that xhci_resume()
- * resets the controller instead of restoring registers and asking it to
- * restore a state it no longer has.
- */
 static int dwc3_xhci_resume_quirk(struct usb_hcd *hcd)
 {
 	struct dwc3 *dwc = dev_get_drvdata(hcd->self.controller->parent);
 
 	hcd_to_xhci_priv(hcd)->power_lost = dwc->xhci_power_lost;
+	dwc->xhci_power_lost = 0;
+
 	return 0;
 }
 
