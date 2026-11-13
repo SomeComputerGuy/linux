@@ -988,16 +988,14 @@ static int rkvdec_s_capture_fmt(struct file *file, void *priv,
 		return ret;
 
 	/*
-	 * Change not allowed while streaming, except for a new frame size
-	 * when the codec supports it. Buffers allocated with another format
-	 * keep their layout: they can be removed with VIDIOC_REMOVE_BUFS, and
-	 * one too small for the new format isn't decoded into.
+	 * Change not allowed while streaming: device_run() reads the format.
+	 * Buffers allocated with another format keep their layout: they can be
+	 * removed with VIDIOC_REMOVE_BUFS, and one too small for the new format
+	 * isn't decoded into.
 	 */
 	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
 			     V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
-	if (vb2_is_streaming(vq) &&
-	    (!(ctx->coded_fmt_desc->flags & RKVDEC_FMT_FLAG_RES_CHANGE) ||
-	     f->fmt.pix_mp.pixelformat != ctx->decoded_fmt.fmt.pix_mp.pixelformat))
+	if (vb2_is_streaming(vq))
 		return -EBUSY;
 
 	ctx->decoded_fmt = *f;
@@ -1030,12 +1028,14 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 		return -EBUSY;
 
 	/*
-	 * A format change on the OUTPUT queue resets the CAPTURE format:
-	 * not allowed while streaming, unless the codec supports a new frame
-	 * size in a running stream. CAPTURE buffers that are only allocated
-	 * keep their layout (see rkvdec_s_capture_fmt()).
+	 * A format change on the OUTPUT queue resets the CAPTURE format: not
+	 * allowed while CAPTURE streams, nor while OUTPUT streams unless the
+	 * codec supports a new frame size in a running stream. CAPTURE buffers
+	 * that are only allocated keep their layout (see rkvdec_s_capture_fmt()).
 	 */
-	res_change = vb2_is_streaming(vq) || vb2_is_streaming(peer_vq);
+	if (vb2_is_streaming(peer_vq))
+		return -EBUSY;
+	res_change = vb2_is_streaming(vq);
 	if (res_change && !(ctx->coded_fmt_desc->flags & RKVDEC_FMT_FLAG_RES_CHANGE))
 		return -EBUSY;
 
@@ -1157,14 +1157,15 @@ static bool rkvdec_ctx_idle(struct rkvdec_ctx *ctx)
 static bool rkvdec_ctx_refs_released(struct rkvdec_ctx *ctx)
 {
 	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
+	bool no_new_job;
 
-	if (!rkvdec_ctx_idle(ctx))
-		return false;
+	/* First: a job may start until no new one can. */
+	no_new_job = !vb2_is_streaming(v4l2_m2m_get_src_vq(m2m_ctx)) ||
+		     !vb2_is_streaming(v4l2_m2m_get_dst_vq(m2m_ctx)) ||
+		     !v4l2_m2m_num_src_bufs_ready(m2m_ctx) ||
+		     !v4l2_m2m_num_dst_bufs_ready(m2m_ctx);
 
-	return !vb2_is_streaming(v4l2_m2m_get_src_vq(m2m_ctx)) ||
-	       !vb2_is_streaming(v4l2_m2m_get_dst_vq(m2m_ctx)) ||
-	       !v4l2_m2m_num_src_bufs_ready(m2m_ctx) ||
-	       !v4l2_m2m_num_dst_bufs_ready(m2m_ctx);
+	return no_new_job && rkvdec_ctx_idle(ctx);
 }
 
 /*
@@ -1174,7 +1175,8 @@ static bool rkvdec_ctx_refs_released(struct rkvdec_ctx *ctx)
  * which FFmpeg and GStreamer do with VIDIOC_REMOVE_BUFS for the buffers of
  * an earlier frame size. Freeing such a buffer while the hardware reads it
  * makes it fetch unmapped (or reused) memory: IOMMU page faults and a wrong
- * frame. Wait for the jobs that may read it first.
+ * frame. Wait for the jobs that may read it first. The wait holds the
+ * device-wide vdev_lock.
  */
 static int rkvdec_remove_bufs(struct file *file, void *priv,
 			      struct v4l2_remove_buffers *remove)
@@ -1546,19 +1548,16 @@ static struct rkvdec_job *rkvdec_ctx_next_dst_user(struct rkvdec_ctx *ctx,
 	return NULL;
 }
 
-/* Completes the finished jobs at the head of the job list of @ctx. */
+/*
+ * Completes the finished jobs at the head of the job list of @ctx and drops
+ * the pin (num_completers) that the caller took, under the cores_lock, before
+ * a job could be completed: a context being closed may be freed as soon as
+ * rkvdec_ctx_wait_jobs() sees it idle.
+ */
 static void rkvdec_ctx_complete_jobs(struct rkvdec_ctx *ctx)
 {
 	struct rkvdec_dev *rkvdec = ctx->dev;
 	bool schedule = false;
-
-	/*
-	 * Once the last job is completed, a context being closed may be freed
-	 * as soon as rkvdec_ctx_wait_jobs() sees it idle: pin it until this
-	 * function doesn't use it anymore.
-	 */
-	scoped_guard(spinlock_irqsave, &rkvdec->cores_lock)
-		ctx->num_completers++;
 
 	mutex_lock(&ctx->done_lock);
 	while (true) {
@@ -1602,14 +1601,42 @@ static void rkvdec_ctx_complete_jobs(struct rkvdec_ctx *ctx)
 	}
 	mutex_unlock(&ctx->done_lock);
 
-	if (schedule)
-		v4l2_m2m_try_schedule(ctx->fh.m2m_ctx);
-
 	/* @ctx may be freed as soon as the lock is released: don't touch it after. */
 	scoped_guard(spinlock_irqsave, &rkvdec->cores_lock) {
+		/* Not inline: this runs in interrupt threads and in device_run(). */
+		if (schedule && queue_work(system_dfl_wq, &ctx->schedule_work))
+			ctx->num_completers++;
 		ctx->num_completers--;
 		wake_up(&ctx->jobs_wq);
 	}
+}
+
+static void rkvdec_ctx_schedule_work(struct work_struct *work)
+{
+	struct rkvdec_ctx *ctx = container_of(work, struct rkvdec_ctx,
+					      schedule_work);
+
+	v4l2_m2m_try_schedule(ctx->fh.m2m_ctx);
+
+	scoped_guard(spinlock_irqsave, &ctx->dev->cores_lock) {
+		ctx->num_completers--;
+		wake_up(&ctx->jobs_wq);
+	}
+}
+
+/* Makes @core available again. Working cores are taken first. */
+static void rkvdec_core_put(struct rkvdec_dev *rkvdec, struct rkvdec_core *core)
+{
+	struct rkvdec_core **cores = rkvdec->available_cores;
+	unsigned int n = rkvdec->available_core_count++;
+
+	lockdep_assert_held(&rkvdec->cores_lock);
+
+	if (READ_ONCE(core->broken)) {
+		memmove(&cores[1], &cores[0], n * sizeof(*cores));
+		n = 0;
+	}
+	cores[n] = core;
 }
 
 /*
@@ -1672,18 +1699,23 @@ static void rkvdec_job_hw_done(struct rkvdec_core *core,
 		core->job = NULL;
 		core->curr_ctx = NULL;
 		core->needs_reset = false;
-		rkvdec->available_cores[rkvdec->available_core_count++] = core;
+		rkvdec_core_put(rkvdec, core);
 
 		job->core = NULL;
 		job->state = state;
 		job->hw_done = true;
 		wake_up(&ctx->jobs_wq);
+		/* Unpinned by rkvdec_ctx_complete_jobs() */
+		ctx->num_completers++;
 
 		/* A core is free now: the held m2m job can be finished. */
 		held = rkvdec->held_job;
 		rkvdec->held_job = NULL;
-		if (held)
+		if (held) {
 			held->busy = true;
+			if (held->ctx != ctx)
+				held->ctx->num_completers++;
+		}
 	}
 
 	wake_up(&rkvdec->reset_wq);
@@ -1715,6 +1747,8 @@ static void rkvdec_job_started(struct rkvdec_job *job)
 	bool detach = false;
 
 	scoped_guard(spinlock_irqsave, &rkvdec->cores_lock) {
+		/* Unpinned by rkvdec_ctx_complete_jobs() */
+		ctx->num_completers++;
 		if (rkvdec->available_core_count) {
 			detach = true;
 		} else {
@@ -2167,6 +2201,7 @@ static int rkvdec_open(struct file *filp)
 	INIT_LIST_HEAD(&ctx->jobs);
 	INIT_LIST_HEAD(&ctx->deferred_node);
 	init_waitqueue_head(&ctx->jobs_wq);
+	INIT_WORK(&ctx->schedule_work, rkvdec_ctx_schedule_work);
 	mutex_init(&ctx->done_lock);
 	ctx->num_job_slots = 1;
 
@@ -2370,7 +2405,7 @@ static bool rk3399_reset(struct rkvdec_core *core)
 
 	writel(RKVDEC_IRQ_DIS | RKVDEC_SOFTRST_EN_P, core->regs + RKVDEC_REG_INTERRUPT);
 	ret = readl_poll_timeout(core->regs + RKVDEC_REG_INTERRUPT, status,
-				 status & RKVDEC_SOFTRESET_RDY, 1, 100);
+				 status & RKVDEC_SOFTRESET_RDY, 10, 10 * USEC_PER_MSEC);
 	writel(RKVDEC_IRQ_DIS, core->regs + RKVDEC_REG_INTERRUPT);
 
 	return !ret;
@@ -2401,16 +2436,6 @@ static bool vdpu381_wait_stopped(struct rkvdec_core *core)
 
 	return !readl_poll_timeout(core->regs + VDPU381_REG_STA_INT, status,
 				   status, 100, 100 * USEC_PER_MSEC);
-}
-
-static bool vdpu383_reset(struct rkvdec_core *core)
-{
-	writel(FIELD_PREP_WM16(VDPU383_INT_EN_IRQ | VDPU383_INT_EN_LINE_IRQ, 0),
-	       core->link + VDPU383_LINK_INT_EN);
-	writel(FIELD_PREP_WM16(VDPU383_STA_INT_ALL, 0), core->link + VDPU383_LINK_STA_INT);
-
-	/* No soft reset known: only the reset lines stop the core. */
-	return false;
 }
 
 /*
@@ -2449,9 +2474,10 @@ static bool rkvdec_core_recover(struct rkvdec_core *core)
 		dev_warn(core->dev, "the core is still busy, resetting it anyway\n");
 	WRITE_ONCE(core->stopped, true);
 
-	idle = core->variant->ops->reset(core);
+	/* Without a soft reset, only the reset lines stop the core. */
+	idle = core->variant->ops->reset && core->variant->ops->reset(core);
 	if (core->resets) {
-		if (!idle)
+		if (!idle && core->variant->ops->reset)
 			dev_warn(core->dev, "soft reset failed, pulsing the reset lines\n");
 		ret = reset_control_assert(core->resets);
 		if (!ret) {
@@ -2891,7 +2917,6 @@ static const struct rcb_size_info vdpu383_rcb_sizes[] = {
 
 static const struct rkvdec_variant_ops vdpu383_variant_ops = {
 	.irq_handler = vdpu383_irq_handler,
-	.reset = vdpu383_reset,
 	.colmv_size = vdpu383_colmv_size,
 	.flatten_matrices = vdpu383_flatten_matrices,
 };
@@ -3187,17 +3212,6 @@ static int rkvdec_bind(struct device *dev)
 		return ret;
 	}
 
-	if (rkvdec->variant->has_ccu) {
-		const struct of_device_id *match_desc = dev->platform_data;
-		struct device_node *np;
-
-		np = rkvdec_find_ccu_node(match_desc->compatible);
-		if (np) {
-			rkvdec->ccu = rkvdec_ccu_find(np);
-			of_node_put(np);
-		}
-	}
-
 	if (rkvdec->ccu) {
 		unsigned long ports = 0;
 		int i;
@@ -3228,9 +3242,6 @@ static int rkvdec_bind(struct device *dev)
 	return 0;
 
 err_unbind:
-	if (rkvdec->ccu)
-		rkvdec_ccu_release(rkvdec->ccu);
-	rkvdec->ccu = NULL;
 	component_unbind_all(dev, NULL);
 	return ret;
 }
@@ -3249,10 +3260,6 @@ static void rkvdec_unbind(struct device *dev)
 	for (i = 0; i < rkvdec->core_count; i++)
 		rkvdec_free_rcb(rkvdec, rkvdec->cores[i]);
 
-	if (rkvdec->ccu)
-		rkvdec_ccu_release(rkvdec->ccu);
-	rkvdec->ccu = NULL;
-
 	component_unbind_all(dev, NULL);
 }
 
@@ -3269,6 +3276,7 @@ static int rkvdec_probe(struct platform_device *pdev)
 	struct device_node *core_node;
 	struct rkvdec_dev *rkvdec;
 	unsigned int num_cores = 0;
+	int ret;
 
 	if (!match_desc)
 		return dev_err_probe(dev, -ENODEV, "missing platform data\n");
@@ -3306,6 +3314,19 @@ static int rkvdec_probe(struct platform_device *pdev)
 	if (!rkvdec->variant)
 		return dev_err_probe(dev, -ENODEV, "failed to get match data\n");
 
+	if (rkvdec->variant->has_ccu) {
+		struct device_node *np;
+
+		np = rkvdec_find_ccu_node(match_desc->compatible);
+		if (np) {
+			rkvdec->ccu = rkvdec_ccu_find(np);
+			of_node_put(np);
+			if (!rkvdec->ccu)
+				return dev_err_probe(dev, -EPROBE_DEFER,
+						     "CCU not bound yet\n");
+		}
+	}
+
 	mutex_init(&rkvdec->vdev_lock);
 	spin_lock_init(&rkvdec->cores_lock);
 	init_waitqueue_head(&rkvdec->reset_wq);
@@ -3316,7 +3337,11 @@ static int rkvdec_probe(struct platform_device *pdev)
 
 	dev_set_drvdata(dev, rkvdec);
 
-	return component_master_add_with_match(dev, &rkvdec_master_ops, match);
+	ret = component_master_add_with_match(dev, &rkvdec_master_ops, match);
+	if (ret && rkvdec->ccu)
+		rkvdec_ccu_release(rkvdec->ccu);
+
+	return ret;
 }
 
 static void rkvdec_remove(struct platform_device *pdev)
@@ -3324,6 +3349,8 @@ static void rkvdec_remove(struct platform_device *pdev)
 	struct rkvdec_dev *rkvdec = platform_get_drvdata(pdev);
 
 	component_master_del(&pdev->dev, &rkvdec_master_ops);
+	if (rkvdec->ccu)
+		rkvdec_ccu_release(rkvdec->ccu);
 	ida_destroy(&rkvdec->film_ida);
 }
 
