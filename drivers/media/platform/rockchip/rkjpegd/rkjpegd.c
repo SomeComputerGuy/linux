@@ -64,7 +64,8 @@ static void rkjpegd_fill_cap_fmt(struct rkjpegd_ctx *ctx,
 	const struct v4l2_pix_format_mplane *out = &ctx->out_fmt;
 
 	width = clamp(width, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
-	height = clamp(height, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
+	height = clamp(height, RKJPEGD_MIN_SIZE,
+		       min(RKJPEGD_MAX_SIZE, RKJPEGD_MAX_AREA / width));
 
 	v4l2_fill_pixfmt_mp(pix, fourcc, ALIGN(width, RKJPEGD_ALIGN),
 			    ALIGN(height, RKJPEGD_ALIGN));
@@ -82,7 +83,8 @@ static void rkjpegd_fill_out_fmt(struct v4l2_pix_format_mplane *pix)
 
 	pix->pixelformat = V4L2_PIX_FMT_JPEG;
 	pix->width = clamp(pix->width, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
-	pix->height = clamp(pix->height, RKJPEGD_MIN_SIZE, RKJPEGD_MAX_SIZE);
+	pix->height = clamp(pix->height, RKJPEGD_MIN_SIZE,
+			    min(RKJPEGD_MAX_SIZE, RKJPEGD_MAX_AREA / pix->width));
 	pix->num_planes = 1;
 	pix->flags = 0;
 	rkjpegd_set_out_colorimetry(pix);

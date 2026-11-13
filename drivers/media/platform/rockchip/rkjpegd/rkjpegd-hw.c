@@ -26,6 +26,10 @@ bool rkjpegd_cap_fourcc_valid(u32 fourcc,
 		return fourcc == V4L2_PIX_FMT_NV16 || fourcc == V4L2_PIX_FMT_NV12;
 	case V4L2_JPEG_CHROMA_SUBSAMPLING_444:
 		return fourcc == V4L2_PIX_FMT_NV24 || fourcc == V4L2_PIX_FMT_NV12;
+	/* no V4L2 format for their native layouts: NV12 conversion only */
+	case V4L2_JPEG_CHROMA_SUBSAMPLING_411:
+	case V4L2_JPEG_CHROMA_SUBSAMPLING_440:
+		return fourcc == V4L2_PIX_FMT_NV12;
 	default:
 		return false;
 	}
@@ -99,7 +103,7 @@ int rkjpegd_parse_header(void *buf, size_t len, struct rkjpegd_hdr *hdr)
 	/* SOF0 or SOF1, 8-bit, and a scan with all components interleaved */
 	if (!header.sof.start || frame->precision != 8 ||
 	    !frame->width || !frame->height ||
-	    frame->width > RKJPEGD_MAX_SIZE || frame->height > RKJPEGD_MAX_SIZE)
+	    (u32)frame->width * frame->height > RKJPEGD_MAX_AREA)
 		return -EINVAL;
 
 	if (header.ecs_offset >= len)
@@ -115,6 +119,8 @@ int rkjpegd_parse_header(void *buf, size_t len, struct rkjpegd_hdr *hdr)
 	case V4L2_JPEG_CHROMA_SUBSAMPLING_420:
 	case V4L2_JPEG_CHROMA_SUBSAMPLING_422:
 	case V4L2_JPEG_CHROMA_SUBSAMPLING_444:
+	case V4L2_JPEG_CHROMA_SUBSAMPLING_411:
+	case V4L2_JPEG_CHROMA_SUBSAMPLING_440:
 		if (frame->num_components != 3)
 			return -EINVAL;
 		/* Adobe APP14 transform 0 means RGB components */
@@ -287,6 +293,18 @@ void rkjpegd_hw_run(struct rkjpegd_dev *jpegd, struct rkjpegd_ctx *ctx,
 		mcu_h = 8;
 		uv_stride = stride;
 		break;
+	case V4L2_JPEG_CHROMA_SUBSAMPLING_411:
+		mode = RKJPEGD_MODE_411;
+		mcu_w = 32;
+		mcu_h = 8;
+		uv_stride = stride / 2;
+		break;
+	case V4L2_JPEG_CHROMA_SUBSAMPLING_440:
+		mode = RKJPEGD_MODE_440;
+		mcu_w = 8;
+		mcu_h = 16;
+		uv_stride = stride * 2;
+		break;
 	case V4L2_JPEG_CHROMA_SUBSAMPLING_444:
 	default:
 		mode = RKJPEGD_MODE_444;
@@ -296,14 +314,13 @@ void rkjpegd_hw_run(struct rkjpegd_dev *jpegd, struct rkjpegd_ctx *ctx,
 		break;
 	}
 
-	if (fmt->pixelformat == rkjpegd_native_fourcc(hdr->subsampling)) {
-		out_fmt = RKJPEGD_OUT_FMT_NATIVE;
-		fill_down = mode == RKJPEGD_MODE_420;
-	} else {
-		/* NV12 conversion of 4:2:2 and 4:4:4 */
+	if (fmt->pixelformat == V4L2_PIX_FMT_NV12 && mode != RKJPEGD_MODE_420) {
 		out_fmt = RKJPEGD_OUT_FMT_NV12;
 		uv_stride = stride;
 		fill_down = true;
+	} else {
+		out_fmt = RKJPEGD_OUT_FMT_NATIVE;
+		fill_down = mode == RKJPEGD_MODE_420;
 	}
 
 	/*
