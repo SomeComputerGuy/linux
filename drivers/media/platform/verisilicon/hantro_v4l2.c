@@ -813,6 +813,12 @@ static int hantro_set_fmt_cap(struct hantro_ctx *ctx,
 	if (ret)
 		return ret;
 
+	/* Re-applying the format keeps the crop rectangle. */
+	if (ctx->is_encoder && !reset_raw_fmt) {
+		pix_mp->width = ctx->dst_fmt.width;
+		pix_mp->height = ctx->dst_fmt.height;
+	}
+
 	ctx->vpu_dst_fmt = hantro_find_format(ctx, pix_mp->pixelformat);
 	ctx->dst_fmt = *pix_mp;
 	ret = hantro_set_reference_frames_format(ctx);
