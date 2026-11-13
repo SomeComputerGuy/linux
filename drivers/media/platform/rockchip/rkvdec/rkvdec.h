@@ -93,7 +93,7 @@ struct rkvdec_variant_ops {
 	irqreturn_t (*irq_handler)(struct rkvdec_core *core);
 	bool (*reset)(struct rkvdec_core *core);
 	bool (*wait_stopped)(struct rkvdec_core *core);
-	u32 (*colmv_size)(u16 width, u16 height);
+	u64 (*colmv_size)(u32 width, u32 height);
 	void (*flatten_matrices)(u8 *output, const u8 *input, int matrices, int row_length);
 };
 
