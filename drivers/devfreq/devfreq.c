@@ -413,7 +413,7 @@ int devfreq_update_target(struct devfreq *devfreq, unsigned long freq)
 	 * alone, devfreq_resume_device() does the update. A passive device
 	 * (freq set) still follows its parent, as exynos-bus needs.
 	 */
-	if (devfreq->suspended && !freq) {
+	if (devfreq->suspend_count > 0 && !freq) {
 		devfreq->update_pending = true;
 		return 0;
 	}
@@ -882,7 +882,7 @@ struct devfreq *devfreq_add_device(struct device *dev,
 	if (IS_ERR(devfreq->opp_table))
 		devfreq->opp_table = NULL;
 
-	atomic_set(&devfreq->suspend_count, 0);
+	devfreq->suspend_count = 0;
 
 	dev_set_name(&devfreq->dev, "%s", dev_name(dev));
 	err = device_register(&devfreq->dev);
@@ -1157,12 +1157,15 @@ EXPORT_SYMBOL(devm_devfreq_remove_device);
 int devfreq_suspend_device(struct devfreq *devfreq)
 {
 	unsigned long resume_freq;
-	int ret;
+	int ret, count;
 
 	if (!devfreq)
 		return -EINVAL;
 
-	if (atomic_inc_return(&devfreq->suspend_count) > 1)
+	mutex_lock(&devfreq->lock);
+	count = ++devfreq->suspend_count;
+	mutex_unlock(&devfreq->lock);
+	if (count > 1)
 		return 0;
 
 	if (devfreq->governor) {
@@ -1172,11 +1175,8 @@ int devfreq_suspend_device(struct devfreq *devfreq)
 			return ret;
 	}
 
-	mutex_lock(&devfreq->lock);
-	devfreq->suspended = true;
-	devfreq->update_pending = false;
-	ret = 0;
 	if (devfreq->suspend_freq) {
+		mutex_lock(&devfreq->lock);
 		/*
 		 * devfreq_set_target() records the frequency it sets as the
 		 * one to resume at. Keep the frequency from before suspend
@@ -1186,19 +1186,12 @@ int devfreq_suspend_device(struct devfreq *devfreq)
 		resume_freq = devfreq->previous_freq;
 		ret = devfreq_set_target(devfreq, devfreq->suspend_freq, 0);
 		devfreq->resume_freq = resume_freq;
+		mutex_unlock(&devfreq->lock);
 		if (ret)
-			devfreq->suspended = false;
-	}
-	mutex_unlock(&devfreq->lock);
-
-	if (ret) {
-		atomic_dec(&devfreq->suspend_count);
-		if (devfreq->governor)
-			devfreq->governor->event_handler(devfreq,
-						DEVFREQ_GOV_RESUME, NULL);
+			return ret;
 	}
 
-	return ret;
+	return 0;
 }
 EXPORT_SYMBOL(devfreq_suspend_device);
 
@@ -1212,27 +1205,33 @@ EXPORT_SYMBOL(devfreq_suspend_device);
  */
 int devfreq_resume_device(struct devfreq *devfreq)
 {
-	unsigned long min_freq, max_freq;
-	int ret, err;
+	unsigned long min_freq, max_freq, freq;
+	int ret = 0, err;
+	u32 flags;
 
 	if (!devfreq)
 		return -EINVAL;
 
-	if (atomic_dec_return(&devfreq->suspend_count) >= 1)
-		return 0;
-
 	mutex_lock(&devfreq->lock);
-	devfreq->suspended = false;
-	ret = 0;
+	if (--devfreq->suspend_count > 0) {
+		mutex_unlock(&devfreq->lock);
+		return 0;
+	}
+
 	if (devfreq->resume_freq) {
 		/* Limits may have changed while suspended */
 		devfreq_get_freq_range(devfreq, &min_freq, &max_freq);
-		ret = devfreq_set_target(devfreq,
-					 clamp(devfreq->resume_freq, min_freq, max_freq), 0);
+		freq = clamp(devfreq->resume_freq, min_freq, max_freq);
+		flags = freq == max_freq ? DEVFREQ_FLAG_LEAST_UPPER_BOUND : 0;
+		ret = devfreq_set_target(devfreq, freq, flags);
 	}
 	/* Run the update deferred while suspended */
-	if (!ret && devfreq->update_pending && devfreq->governor)
-		ret = devfreq_update_target(devfreq, 0);
+	if (!ret && devfreq->update_pending && devfreq->governor) {
+		err = devfreq_update_target(devfreq, 0);
+		if (err)
+			dev_err(&devfreq->dev,
+				"failed to update frequency on resume (%d)\n", err);
+	}
 	devfreq->update_pending = false;
 	mutex_unlock(&devfreq->lock);
 
