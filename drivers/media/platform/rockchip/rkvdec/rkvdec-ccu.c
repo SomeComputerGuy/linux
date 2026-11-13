@@ -133,8 +133,8 @@ void rkvdec_vdpu381_set_ccu_regs(struct rkvdec_ctx *ctx,
 }
 
 /*
- * Returns the CCU of @np if its driver is bound, NULL otherwise: the decoder
- * then works without it. Release it with rkvdec_ccu_release().
+ * Returns the CCU of @np if its driver is bound, NULL otherwise. Release it
+ * with rkvdec_ccu_release().
  */
 struct rkvdec_ccu *rkvdec_ccu_find(struct device_node *np)
 {
@@ -244,6 +244,8 @@ struct platform_driver rkvdec_ccu_pdrv = {
 	.driver = {
 		.name = "rkvdec-ccu",
 		.of_match_table = rkvdec_ccu_of_match,
+		/* The decoder holds the CCU until it is removed itself. */
+		.suppress_bind_attrs = true,
 		.pm = pm_ptr(&rkvdec_ccu_pm_ops),
 	},
 };

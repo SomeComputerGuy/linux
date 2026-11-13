@@ -286,6 +286,7 @@ struct rkvdec_ctx {
 	unsigned int num_jobs;
 	unsigned int num_completers; /* pin the context while completing jobs */
 	wait_queue_head_t jobs_wq;
+	struct work_struct schedule_work;
 	/* completes the jobs in decoding order, serializes it with new jobs */
 	struct mutex done_lock;
 	int film_idx;
