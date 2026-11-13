@@ -667,15 +667,7 @@ static irqreturn_t rk_iommu_irq(int irq, void *dev_id)
 			flags = (status & RK_MMU_STATUS_PAGE_FAULT_IS_WRITE) ?
 					IOMMU_FAULT_WRITE : IOMMU_FAULT_READ;
 
-			/*
-			 * PAGE_FAULT_DONE below lets the master go on, and a
-			 * master that keeps accessing unmapped addresses faults
-			 * again at once, until its own driver stops it. Printing
-			 * every one of those faults from this handler keeps the
-			 * CPU in hard interrupt context for as long as the
-			 * console takes to print them. The trace event of
-			 * report_iommu_fault() still records every fault.
-			 */
+			/* A faulting master faults again at once; don't print every time */
 			print = __ratelimit(&iommu->fault_rs);
 			if (print) {
 				dev_err(iommu->dev, "Page fault at %pad of type %s\n",
