@@ -471,11 +471,11 @@ static inline unsigned int v4l2_format_plane_height(const struct v4l2_format_inf
 	return DIV_ROUND_UP(aligned_height, vdiv);
 }
 
-static inline unsigned int v4l2_format_plane_size(const struct v4l2_format_info *info, int plane,
-						  unsigned int width, unsigned int height,
-						  u8 stride_alignment)
+static inline u64 v4l2_format_plane_size(const struct v4l2_format_info *info, int plane,
+					 unsigned int width, unsigned int height,
+					 u8 stride_alignment)
 {
-	return v4l2_format_plane_stride(info, plane, width, stride_alignment) *
+	return (u64)v4l2_format_plane_stride(info, plane, width, stride_alignment) *
 	       v4l2_format_plane_height(info, plane, height);
 }
 
@@ -502,6 +502,7 @@ int v4l2_fill_pixfmt_mp_aligned(struct v4l2_pix_format_mplane *pixfmt,
 {
 	const struct v4l2_format_info *info;
 	struct v4l2_plane_pix_format *plane;
+	u64 size;
 	int i;
 
 	info = v4l2_format_info(pixelformat);
@@ -517,20 +518,24 @@ int v4l2_fill_pixfmt_mp_aligned(struct v4l2_pix_format_mplane *pixfmt,
 		plane = &pixfmt->plane_fmt[0];
 		plane->bytesperline = v4l2_format_plane_stride(info, 0, width,
 							       stride_alignment);
-		plane->sizeimage = 0;
-
+		size = 0;
 		for (i = 0; i < info->comp_planes; i++)
-			plane->sizeimage +=
-				v4l2_format_plane_size(info, i, width, height,
+			size += v4l2_format_plane_size(info, i, width, height,
 						       stride_alignment);
+		if (size > U32_MAX)
+			return -EINVAL;
+		plane->sizeimage = size;
 	} else {
 		for (i = 0; i < info->comp_planes; i++) {
 			plane = &pixfmt->plane_fmt[i];
 			plane->bytesperline =
 				v4l2_format_plane_stride(info, i, width,
 							 stride_alignment);
-			plane->sizeimage = plane->bytesperline *
-				v4l2_format_plane_height(info, i, height);
+			size = (u64)plane->bytesperline *
+			       v4l2_format_plane_height(info, i, height);
+			if (size > U32_MAX)
+				return -EINVAL;
+			plane->sizeimage = size;
 		}
 	}
 	return 0;
@@ -549,6 +554,7 @@ int v4l2_fill_pixfmt(struct v4l2_pix_format *pixfmt, u32 pixelformat,
 		     u32 width, u32 height)
 {
 	const struct v4l2_format_info *info;
+	u64 size = 0;
 	int i;
 
 	info = v4l2_format_info(pixelformat);
@@ -563,11 +569,12 @@ int v4l2_fill_pixfmt(struct v4l2_pix_format *pixfmt, u32 pixelformat,
 	pixfmt->height = height;
 	pixfmt->pixelformat = pixelformat;
 	pixfmt->bytesperline = v4l2_format_plane_stride(info, 0, width, 1);
-	pixfmt->sizeimage = 0;
 
 	for (i = 0; i < info->comp_planes; i++)
-		pixfmt->sizeimage +=
-			v4l2_format_plane_size(info, i, width, height, 1);
+		size += v4l2_format_plane_size(info, i, width, height, 1);
+	if (size > U32_MAX)
+		return -EINVAL;
+	pixfmt->sizeimage = size;
 	return 0;
 }
 EXPORT_SYMBOL_GPL(v4l2_fill_pixfmt);
