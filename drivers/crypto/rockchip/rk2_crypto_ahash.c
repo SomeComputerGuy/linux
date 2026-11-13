@@ -25,44 +25,37 @@ static bool rk2_ahash_need_fallback(struct ahash_request *areq)
 	struct ahash_alg *alg = crypto_ahash_alg(tfm);
 	struct rk2_crypto_template *algt =
 	    container_of(alg, struct rk2_crypto_template, alg.hash.base);
+	unsigned int bs = crypto_ahash_blocksize(tfm);
+	unsigned int len = areq->nbytes;
 	struct scatterlist *sg;
 	int nents = sg_nents_for_len(areq->src, areq->nbytes);
-
-	/*
-	 * The hardware's Merkle-Damgard padding engine (HW_PAD) requires the
-	 * total message length to be known upfront via CH0_PC_LEN_0. When a
-	 * request spans multiple LLI descriptors, the hardware either treats
-	 * each descriptor as an independent padded message, or loses running
-	 * hash state at descriptor boundaries. Either way the result is a
-	 * wrong digest. This behaviour is not documented in the RK3588 TRM,
-	 * which advertises LLI chaining but does not specify whether hash
-	 * operations may span multiple linked descriptors.
-	 * Work around this by falling back to software for any multi-SG
-	 * request. Single-SG requests with HW_PAD work correctly.
-	 */
 
 	if (nents < 0) {
 		dev_err(algt->dev->dev, "Invalid SG list: length mismatch\n");
 		return true;	/* force fallback safely */
 	}
-	if (nents > 1) {
+	if (nents > MAX_LLI) {
 		atomic_long_inc(&algt->stat_fb_sgdiff);
-		return true;
-	}
-
-	/*
-	 * Only the single entry that holds the nbytes of the request is
-	 * handed to the DMA, so only that entry is checked; entries after it
-	 * in the caller's list are never touched.
-	 */
-	sg = areq->src;
-	if (!IS_ALIGNED(sg->offset, sizeof(u32))) {
-		atomic_long_inc(&algt->stat_fb_align);
 		return true;
 	}
 	if (!IS_ALIGNED(areq->nbytes, sizeof(u32))) {
 		atomic_long_inc(&algt->stat_fb_sglen);
 		return true;
+	}
+
+	/* One LLI per entry; every entry but the last must hold whole blocks. */
+	for (sg = areq->src; len; sg = sg_next(sg)) {
+		if (!IS_ALIGNED(sg->offset, sizeof(u32))) {
+			atomic_long_inc(&algt->stat_fb_align);
+			return true;
+		}
+		if (sg->length >= len)
+			break;
+		if (!sg->length || !IS_ALIGNED(sg->length, bs)) {
+			atomic_long_inc(&algt->stat_fb_sgdiff);
+			return true;
+		}
+		len -= sg->length;
 	}
 	return false;
 }
@@ -357,9 +350,10 @@ int rk2_hash_run(struct crypto_engine *engine, void *breq)
 	struct ahash_alg *alg = crypto_ahash_alg(tfm);
 	struct rk2_crypto_template *algt =
 	    container_of(alg, struct rk2_crypto_template, alg.hash.base);
-	struct scatterlist *sgs = areq->src;
+	struct scatterlist *sgs = areq->src, *sg;
 	struct rk2_crypto_dev *rkc = rctx->dev;
 	struct rk2_crypto_lli *dd = &rkc->tl[0];
+	unsigned int left = areq->nbytes, len;
 	int err = 0;
 	int i;
 	unsigned long timeout;
@@ -389,44 +383,37 @@ int rk2_hash_run(struct crypto_engine *engine, void *breq)
 	writel(rctx->mode, rkc->reg + RK2_CRYPTO_HASH_CTL);
 
 	/*
-	 * Multi-SG requests are forced into the software fallback path due to
-	 * hardware padding limitations (HW_PAD). Therefore, we are guaranteed
-	 * to only process a single scatterlist element here.
+	 * One LLI per entry, the last one cut to the request length: the
+	 * padding engine was given nbytes in CH0_PC_LEN_0, more would stall
+	 * the DMA.
 	 */
-	/*
-	 * The entry may be longer than the request: feed exactly nbytes, the
-	 * length the padding engine was given in CH0_PC_LEN_0. Pushing more
-	 * would stall the DMA once the hash engine stops taking data.
-	 */
-	dd->src_addr = cpu_to_le32(lower_32_bits(sg_dma_address(sgs)));
-	dd->src_len  = cpu_to_le32(min(sg_dma_len(sgs), areq->nbytes));
-	dd->dst_addr = 0;
-	dd->dst_len  = 0;
-	dd->iv       = 0;
-
-	/*
-	 * next is ignored by hardware when RK2_LLI_DMA_CTRL_LAST is set.
-	 * Set it to an obviously-invalid-but-non-zero sentinel so it stands
-	 * out if ever read in a debug dump.
-	 */
+	for_each_sg(sgs, sg, rctx->nrsgs, i) {
+		len = min(sg_dma_len(sg), left);
+		dd = &rkc->tl[i];
+		dd->src_addr = cpu_to_le32(lower_32_bits(sg_dma_address(sg)));
+		dd->src_len  = cpu_to_le32(len);
+		dd->dst_addr = 0;
+		dd->dst_len  = 0;
+		dd->iv       = 0;
+		dd->next     = cpu_to_le32(lower_32_bits(rkc->t_phy +
+						 (i + 1) * sizeof(*dd)));
+		dd->user     = i ? 0 : cpu_to_le32(RK2_LLI_CIPHER_START |
+						   RK2_LLI_STRING_FIRST);
+		dd->dma_ctrl = 0;
+		left -= len;
+		if (!left)
+			break;
+	}
+	/* next is ignored by the hardware when RK2_LLI_DMA_CTRL_LAST is set */
 	dd->next     = cpu_to_le32(1);
-
-	/* Since this is the only LLI, it is both the FIRST and LAST string */
-	dd->user     = cpu_to_le32(RK2_LLI_CIPHER_START |
-				   RK2_LLI_STRING_FIRST |
-				   RK2_LLI_STRING_LAST);
-
+	dd->user    |= cpu_to_le32(RK2_LLI_STRING_LAST);
 	dd->dma_ctrl = cpu_to_le32(RK2_LLI_DMA_CTRL_LAST |
 				   RK2_LLI_DMA_CTRL_SRC_INT |
 				   RK2_LLI_DMA_CTRL_LIST_INT);
 
-	dev_dbg(rkc->dev,
-		"HASH sglen=%u user=%x dma=%x mode=%x phy=%pad\n",
-		sgs->length,
-		le32_to_cpu(dd->user),
-		le32_to_cpu(dd->dma_ctrl),
-		rctx->mode,
-		&rkc->t_phy);
+	dev_dbg(rkc->dev, "HASH lli=%d user=%x dma=%x mode=%x phy=%pad\n",
+		i + 1, le32_to_cpu(rkc->tl[0].user), le32_to_cpu(dd->dma_ctrl),
+		rctx->mode, &rkc->t_phy);
 
 	/* Program total payload length for hardware padding */
 	writel(areq->nbytes, rkc->reg + RK2_CRYPTO_CH0_PC_LEN_0);
