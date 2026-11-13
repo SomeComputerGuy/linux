@@ -492,7 +492,7 @@ static int vsi_iommu_map(struct iommu_domain *domain, unsigned long _iova,
 
 static void vsi_iommu_disable(struct vsi_iommu *iommu)
 {
-	writel(0, iommu->regs + VSI_MMU_AHB_CONTROL_BASE);
+	/* The hardware can't be disabled once enabled: only stop the TLB flushes */
 	iommu->enable = false;
 }
 
