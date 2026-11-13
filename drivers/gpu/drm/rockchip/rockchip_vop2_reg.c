@@ -1715,10 +1715,7 @@ static u32 rk3588_get_mipi_port_mux(int vp_id)
 		return 0;
 }
 
-/*
- * GRF_VO1_CON0 has the vsync polarity bit below the hsync one, each set
- * for a negative sync.
- */
+/* GRF_VO1_CON0: vsync bit below the hsync bit, each set for a negative sync */
 static u32 rk3588_get_hdmi_pol(u32 polflags)
 {
 	u32 val;
