@@ -1731,7 +1731,6 @@ static void vop2_win_update(struct vop2_win *win, struct vop2_video_port *vp,
 		if (fb->modifier & AFBC_FORMAT_MOD_YTR)
 			afbc_format |= (1 << 4);
 
-		/* Superblock columns the source covers, the first one partly */
 		afbc_tile_num = ALIGN(src_w + (src->x1 >> 16) % block_w, block_w) / block_w;
 
 		/*
