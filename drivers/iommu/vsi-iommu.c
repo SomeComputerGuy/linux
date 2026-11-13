@@ -197,7 +197,6 @@ static irqreturn_t vsi_iommu_irq(int irq, void *dev_id)
 	dma_addr_t iova;
 	u32 status;
 
-	/* Hard IRQ context: the IOMMU can't be resumed here */
 	if (pm_runtime_get_if_active(iommu->dev) <= 0)
 		return IRQ_NONE;
 
