@@ -1,10 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later OR MIT */
 /*
- * Rockchip IEP2 register definitions
- *
- * Based on rockchip_iep2_regs.h from the Rockchip BSP kernel
- * (github.com/rockchip-linux/kernel, branch develop-6.1,
- * drivers/video/rockchip/mpp/rockchip_iep2_regs.h),
+ * Based on the Rockchip BSP rockchip_iep2_regs.h,
  * Copyright (c) 2020 Fuzhou Rockchip Electronics Co., Ltd
  * Author: Alpha Lin <alpha.lin@rock-chips.com>
  */
@@ -175,7 +171,6 @@
 #define IEP2_DIL_MTN_TAB(i)		(0x0140 + ((i) * 4))
 #define IEP2_DIL_MTN_TAB_NUM		16
 
-/* Read-only statistics */
 #define IEP2_RO_PD_TCNT			0x0400
 #define IEP2_RO_PD_BCNT			0x0404
 #define IEP2_RO_FF_CUR_TCNT		0x0408

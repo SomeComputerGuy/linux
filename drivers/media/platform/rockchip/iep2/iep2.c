@@ -1,19 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Rockchip IEP2 deinterlacer V4L2 mem2mem driver
+ * Rockchip IEP2 deinterlacer
  *
- * The IEP2 ("image enhancement processor", version 2) found in RK3568 and
- * RK3588 is a motion-adaptive / motion-compensated deinterlacer.
- *
- * The register programming sequence and the default algorithm parameters
- * are taken from the Rockchip BSP MPP service driver
- * (github.com/rockchip-linux/kernel, branch develop-6.1,
- * drivers/video/rockchip/mpp/mpp_iep2.c, GPL-2.0+ OR MIT,
+ * Based on the Rockchip BSP mpp_iep2.c (GPL-2.0+ OR MIT),
  * Copyright (c) 2020 Rockchip Electronics Co., Ltd.,
- * Ding Wei <leo.ding@rock-chips.com>, Alpha Lin <alpha.lin@rock-chips.com>)
- * and from the parameter values set by the Rockchip MPP userspace library
- * (mpp/vproc/iep2/iep2.c). The V4L2 buffer handling follows the sun8i-di
- * driver.
+ * Ding Wei <leo.ding@rock-chips.com>, Alpha Lin <alpha.lin@rock-chips.com>
  */
 
 #include <linux/delay.h>
@@ -37,9 +28,7 @@
 #define IEP_WATCHDOG_MS		500
 #define IEP_AUTOSUSPEND_MS	100
 
-/* Driver-internal irq_status flag: the job was aborted by an IOMMU fault */
 #define IEP_IRQ_IOMMU_FAULT	BIT(31)
-/* Unclaimed shared interrupts during a job before it is aborted */
 #define IEP_MAX_FOREIGN_IRQS	4
 
 static const struct iep_fmt iep_formats[] = {
@@ -66,7 +55,6 @@ static const struct iep_fmt iep_formats[] = {
 	},
 };
 
-/* Default motion table, from the Rockchip BSP (iep2_mtn_tab) */
 static const u32 iep_mtn_tab[IEP2_DIL_MTN_TAB_NUM] = {
 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
 	0x01010000, 0x06050302, 0x0f0d0a08, 0x1c191512,
@@ -100,7 +88,6 @@ static const struct iep_fmt *iep_find_fmt(u32 fourcc)
 	return NULL;
 }
 
-/* Resolve the field order of an OUTPUT buffer */
 static enum v4l2_field iep_buf_field(struct iep_ctx *ctx,
 				     struct vb2_v4l2_buffer *vbuf)
 {
@@ -108,12 +95,7 @@ static enum v4l2_field iep_buf_field(struct iep_ctx *ctx,
 
 	if (field == V4L2_FIELD_ANY)
 		field = ctx->src_fmt.field;
-	/*
-	 * The temporal order of V4L2_FIELD_INTERLACED depends on the video
-	 * standard: bottom field first for 525-line (M/NTSC) video, top field
-	 * first for the others. A mem2mem device has no standard, so take the
-	 * height as a hint, as rcar_fdp1 does.
-	 */
+	/* No video standard: bottom field first below 576 lines, as rcar_fdp1 */
 	if (field == V4L2_FIELD_INTERLACED)
 		field = ctx->src_fmt.height < 576 ? V4L2_FIELD_INTERLACED_BT :
 						    V4L2_FIELD_INTERLACED_TB;
@@ -121,31 +103,20 @@ static enum v4l2_field iep_buf_field(struct iep_ctx *ctx,
 	return field;
 }
 
-/* ------------------------------------------------------------------------
- * Hardware
- */
-
 static void iep_iommu_restore(struct iep_dev *iep)
 {
-	/*
-	 * Both the soft reset and a CRU reset of the IEP also reset its IOMMU,
-	 * which is then in bypass (DTE_ADDR 0, paging disabled). Attach an
-	 * empty domain and detach it again to reprogram the default domain
-	 * (same as rkvdec).
-	 */
+	/* A reset leaves the IOMMU in bypass; reattaching reprograms it */
 	if (iep->empty_domain) {
 		iommu_attach_device(iep->empty_domain, iep->dev);
 		iommu_detach_device(iep->empty_domain, iep->dev);
 	}
 }
 
-/* Must be called from a context that may sleep */
 static void iep_reset(struct iep_dev *iep)
 {
 	u32 status;
 	int ret;
 
-	/* Soft reset first, as the BSP does */
 	iep_write(iep, IEP2_CONFIG0, IEP2_ACLK_SRESET_P);
 	ret = readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
 					 status & IEP2_ARST_FINISH_DONE, 0, 5);
@@ -233,7 +204,6 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 	iep_write(iep, IEP2_DST_ADDR_BOTY, dst_bot);
 	iep_write(iep, IEP2_DST_ADDR_BOTC, dst_bot + dst_luma);
 
-	/* Algorithm parameters: MPP iep2_init() defaults */
 	iep_write(iep, IEP2_MD_CONFIG0,
 		  IEP2_MD_THETA(1) | IEP2_MD_R(6) | IEP2_MD_LAMBDA(md_lambda));
 	iep_write(iep, IEP2_DECT_CONFIG0,
@@ -248,7 +218,6 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 		  IEP2_ME_PENA(5) | IEP2_MV_BONUS(10) |
 		  IEP2_MV_SIMILAR_THR(4) | IEP2_MV_SIMILAR_NUM_THR0(4) |
 		  IEP2_ME_THR_OFFSET(20));
-	/* Left limit is programmed as a negative number (-28) */
 	iep_write(iep, IEP2_ME_LIMIT_CONFIG,
 		  IEP2_MV_LEFT_LIMIT(-28) | IEP2_MV_RIGHT_LIMIT(27));
 	iep_write(iep, IEP2_EEDI_CONFIG0, IEP2_EEDI_THR0(12));
@@ -260,7 +229,6 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 	for (i = 0; i < IEP2_DIL_MTN_TAB_NUM; i++)
 		iep_write(iep, IEP2_DIL_MTN_TAB(i), iep_mtn_tab[i]);
 
-	/* No global motion vector hints */
 	for (i = 0; i < IEP2_MV_TRU_LIST_NUM; i++)
 		iep_write(iep, IEP2_MV_TRU_LIST(i), 0);
 
@@ -272,10 +240,6 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 		  IEP2_INT_FRM_DONE | IEP2_INT_OSD_MAX |
 		  IEP2_INT_BUS_ERROR | IEP2_INT_TIMEOUT);
 }
-
-/* ------------------------------------------------------------------------
- * mem2mem
- */
 
 static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 {
@@ -290,10 +254,6 @@ static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 	ctx->job_ndst = 0;
 	ctx->job_src = NULL;
 
-	/*
-	 * In motion-adaptive mode the source becomes the temporal reference
-	 * of the next job; the previous reference can now be released.
-	 */
 	if (ctx->prev) {
 		v4l2_m2m_buf_done(ctx->prev, VB2_BUF_STATE_DONE);
 		ctx->prev = NULL;
@@ -324,10 +284,6 @@ static void iep_fail_job(struct iep_ctx *ctx)
 	v4l2_m2m_job_finish(ctx->iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
-/*
- * Both CAPTURE buffers of a field-rate job carry the timestamp of the OUTPUT
- * buffer (the queues are TIMESTAMP_COPY), as in rcar_fdp1 and ti-vpe.
- */
 static void iep_set_dst_meta(struct iep_ctx *ctx, struct vb2_v4l2_buffer *src,
 			     struct vb2_v4l2_buffer *dst)
 {
@@ -359,10 +315,6 @@ static void iep_device_run(void *priv)
 		return;
 	}
 
-	/*
-	 * The output rate cannot change while streaming (iep_s_ctrl()), so
-	 * job_ready() has seen the same value. Be defensive anyway.
-	 */
 	if (field_rate && v4l2_m2m_num_dst_bufs_ready(ctx->fh.m2m_ctx) < 2)
 		field_rate = false;
 
@@ -379,7 +331,6 @@ static void iep_device_run(void *priv)
 		   src_addr;
 
 	if (field == V4L2_FIELD_NONE) {
-		/* Progressive frame: copy it through */
 		mode = IEP2_DIL_MODE_BYPASS;
 		field_rate = false;
 	} else if (!motion_adaptive || first_frame) {
@@ -412,17 +363,13 @@ static void iep_device_run(void *priv)
 	dst_top = vb2_dma_contig_plane_dma_addr(&dst0->vb2_buf, 0);
 	dst_bot = dst_top;
 	if (dst1) {
-		/* The temporally first field goes to the first CAPTURE buffer */
 		if (bff)
 			dst_top = vb2_dma_contig_plane_dma_addr(&dst1->vb2_buf, 0);
 		else
 			dst_bot = vb2_dma_contig_plane_dma_addr(&dst1->vb2_buf, 0);
 	}
 
-	/*
-	 * Zero-latency operation: the frame being deinterlaced is the newest
-	 * one, so it is used as both "current" and "next" input.
-	 */
+	/* No look-ahead: the current frame is also the next one */
 	dev_dbg(iep->dev,
 		"mode %u order %u src %pad prv %pad dst %pad %pad\n", mode, bff,
 		&src_addr, &prv_addr, &dst_top, &dst_bot);
@@ -440,7 +387,6 @@ static void iep_device_run(void *priv)
 	schedule_delayed_work(&iep->watchdog_work,
 			      msecs_to_jiffies(IEP_WATCHDOG_MS));
 
-	/* writel() orders the relaxed register writes above before the start */
 	writel(IEP2_FRM_EN, iep->regs + IEP2_FRM_START);
 }
 
@@ -464,22 +410,14 @@ static irqreturn_t iep_irq(int irq, void *data)
 	irqreturn_t ret = IRQ_NONE;
 	u32 status;
 
-	/*
-	 * The interrupt line is shared with the IOMMU. Only touch the
-	 * registers while a job is running, i.e. while the device is powered
-	 * and clocked.
-	 */
+	/* Shared with the IOMMU: registers are only accessible during a job */
 	spin_lock(&iep->irq_lock);
 	if (!iep->busy)
 		goto out;
 
 	status = iep_read(iep, IEP2_INT_STS);
 	if (!status) {
-		/*
-		 * The line was raised by the IOMMU. The IEP retries a faulting
-		 * read forever, so stop it here rather than leaving the IOMMU
-		 * to report the same fault until the watchdog gets to run.
-		 */
+		/* IOMMU fault: the IEP would retry the read forever */
 		if (++iep->foreign_irqs < IEP_MAX_FOREIGN_IRQS)
 			goto out;
 
@@ -512,12 +450,7 @@ static irqreturn_t iep_irq_thread(int irq, void *data)
 	struct iep_ctx *ctx;
 	u32 status;
 
-	/*
-	 * The hard IRQ handler has cleared busy, so a watchdog that is already
-	 * running leaves this job alone. Wait for it all the same: if it only
-	 * got to look at busy after the next job had started, it would fail
-	 * that one. The watchdog does not wait for this thread.
-	 */
+	/* A watchdog that tests busy after the next job started would fail it */
 	cancel_delayed_work_sync(&iep->watchdog_work);
 
 	spin_lock_irq(&iep->irq_lock);
@@ -548,10 +481,7 @@ static void iep_watchdog(struct work_struct *work)
 	struct iep_ctx *ctx;
 	bool timeout;
 
-	/*
-	 * Mask and clear the interrupt before giving up ownership, so that a
-	 * late completion cannot leave the shared line asserted.
-	 */
+	/* Mask first: a late completion must not hold the shared line */
 	spin_lock_irq(&iep->irq_lock);
 	timeout = iep->busy;
 	if (timeout) {
@@ -561,7 +491,6 @@ static void iep_watchdog(struct work_struct *work)
 	}
 	spin_unlock_irq(&iep->irq_lock);
 
-	/* The interrupt handler got there first */
 	if (!timeout)
 		return;
 
@@ -573,10 +502,6 @@ static void iep_watchdog(struct work_struct *work)
 	iep_reset(iep);
 	iep_job_done(ctx, VB2_BUF_STATE_ERROR);
 }
-
-/* ------------------------------------------------------------------------
- * vb2
- */
 
 static int iep_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
 			   unsigned int *nplanes, unsigned int sizes[],
@@ -632,7 +557,7 @@ static int iep_buf_prepare(struct vb2_buffer *vb)
 		return 0;
 	}
 
-	/* The payload must hold the whole image; the tail padding is optional */
+	/* The tail padding is optional */
 	if (vb2_get_plane_payload(vb, 0) <
 	    pix->plane_fmt[0].sizeimage - IEP_SRC_TAIL) {
 		dev_dbg(ctx->iep->dev, "OUTPUT payload %lu too small\n",
@@ -745,10 +670,7 @@ static int iep_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->lock = &ctx->iep->mutex;
 	src_vq->dev = ctx->iep->dev;
-	/*
-	 * In motion-adaptive mode one OUTPUT buffer is held as the temporal
-	 * reference, so at least two are needed to make progress.
-	 */
+	/* Motion adaptive holds one OUTPUT buffer as reference */
 	src_vq->min_reqbufs_allocation = 2;
 
 	ret = vb2_queue_init(src_vq);
@@ -767,10 +689,6 @@ static int iep_queue_init(void *priv, struct vb2_queue *src_vq,
 
 	return vb2_queue_init(dst_vq);
 }
-
-/* ------------------------------------------------------------------------
- * Formats
- */
 
 static void iep_fill_pix(struct v4l2_pix_format_mplane *pix,
 			 const struct iep_fmt *fmt, u32 tail)
@@ -824,7 +742,6 @@ static int iep_enum_fmt_vid_cap(struct file *file, void *priv,
 {
 	struct iep_ctx *ctx = file_to_iep_ctx(file);
 
-	/* The CAPTURE format follows the OUTPUT format */
 	if (f->index)
 		return -EINVAL;
 
@@ -876,7 +793,6 @@ static int iep_try_fmt_vid_out(struct file *file, void *priv,
 	if (!fmt)
 		fmt = &iep_formats[0];
 
-	/* FIELD_NONE selects progressive pass-through */
 	if (pix->field != V4L2_FIELD_INTERLACED_TB &&
 	    pix->field != V4L2_FIELD_INTERLACED_BT &&
 	    pix->field != V4L2_FIELD_INTERLACED &&
@@ -927,7 +843,6 @@ static int iep_s_fmt_vid_out(struct file *file, void *priv,
 	if (vb2_is_busy(vq))
 		return -EBUSY;
 
-	/* The CAPTURE format depends on the OUTPUT format */
 	vq = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
 	if (vb2_is_busy(vq))
 		return -EBUSY;
@@ -939,7 +854,6 @@ static int iep_s_fmt_vid_out(struct file *file, void *priv,
 	ctx->src_fmt = f->fmt.pix_mp;
 	ctx->fmt = iep_find_fmt(ctx->src_fmt.pixelformat);
 
-	/* Propagate to CAPTURE */
 	dst->width = ctx->src_fmt.width;
 	dst->height = ctx->src_fmt.height;
 	dst->field = V4L2_FIELD_NONE;
@@ -1002,10 +916,6 @@ static const struct v4l2_ioctl_ops iep_ioctl_ops = {
 	.vidioc_unsubscribe_event = v4l2_event_unsubscribe,
 };
 
-/* ------------------------------------------------------------------------
- * Controls
- */
-
 static int iep_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct iep_ctx *ctx = container_of(ctrl->handler, struct iep_ctx,
@@ -1016,13 +926,7 @@ static int iep_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_DEINTERLACING_MODE:
 		field_rate = ctrl->val == IEP_DEINT_BOB_FIELD ||
 			     ctrl->val == IEP_DEINT_MA_FIELD;
-		/*
-		 * The output rate sets how many CAPTURE buffers a job takes,
-		 * which job_ready() and device_run() must agree on, so it is
-		 * fixed while streaming. The algorithm can change at any
-		 * time. Ioctls are serialised by iep->mutex. The handler is set
-		 * up in iep_open() before the m2m context exists.
-		 */
+		/* The rate sets the CAPTURE buffers per job: fixed while streaming */
 		if (field_rate != ctx->field_rate && ctx->fh.m2m_ctx &&
 		    (vb2_is_streaming(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)) ||
 		     vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))))
@@ -1054,10 +958,7 @@ static int iep_ctrls_init(struct iep_ctx *ctx)
 	struct v4l2_ctrl_handler *hdl = &ctx->ctrl_handler;
 
 	v4l2_ctrl_handler_init(hdl, 1);
-	/*
-	 * Without look-ahead (the current frame doubles as the next one) the
-	 * motion-adaptive modes are not reliably better than bob.
-	 */
+	/* Without look-ahead, motion adaptive is not reliably better */
 	v4l2_ctrl_new_std_menu_items(hdl, &iep_ctrl_ops,
 				     V4L2_CID_DEINTERLACING_MODE,
 				     IEP_DEINT_MA_FIELD, 0, IEP_DEINT_BOB_FRAME,
@@ -1074,10 +975,6 @@ static int iep_ctrls_init(struct iep_ctx *ctx)
 
 	return v4l2_ctrl_handler_setup(hdl);
 }
-
-/* ------------------------------------------------------------------------
- * File operations
- */
 
 static int iep_open(struct file *file)
 {
@@ -1164,14 +1061,9 @@ static const struct video_device iep_video_device = {
 	.fops = &iep_fops,
 	.ioctl_ops = &iep_ioctl_ops,
 	.minor = -1,
-	/* iep_dev is reference counted through v4l2_dev */
 	.release = video_device_release_empty,
 	.device_caps = V4L2_CAP_VIDEO_M2M_MPLANE | V4L2_CAP_STREAMING,
 };
-
-/* ------------------------------------------------------------------------
- * Platform driver
- */
 
 static int iep_runtime_suspend(struct device *dev)
 {
@@ -1189,11 +1081,7 @@ static int iep_runtime_resume(struct device *dev)
 	return clk_bulk_prepare_enable(iep->num_clks, iep->clks);
 }
 
-/*
- * An open file keeps iep_dev, the m2m device and the struct device alive
- * after the driver is unbound: the video device holds a reference to
- * v4l2_dev, and v4l2_dev one to the struct device until it is released.
- */
+/* Open files keep iep_dev alive after unbind, through v4l2_dev */
 static void iep_v4l2_release(struct v4l2_device *v4l2_dev)
 {
 	struct iep_dev *iep = container_of(v4l2_dev, struct iep_dev, v4l2_dev);
@@ -1236,10 +1124,7 @@ static int iep_probe(struct platform_device *pdev)
 	}
 	iep->v4l2_dev.release = iep_v4l2_release;
 
-	/*
-	 * Drop the initial reference through devres, so that it goes after
-	 * the interrupt handler, which is requested later, has been freed.
-	 */
+	/* Put after the devm IRQ, which is requested later, is freed */
 	ret = devm_add_action_or_reset(dev, iep_put, iep);
 	if (ret)
 		return ret;
@@ -1274,7 +1159,6 @@ static int iep_probe(struct platform_device *pdev)
 	if (irq < 0)
 		return irq;
 
-	/* The interrupt is shared with the IEP IOMMU */
 	ret = devm_request_threaded_irq(dev, irq, iep_irq, iep_irq_thread,
 					IRQF_SHARED, dev_name(dev), iep);
 	if (ret)
@@ -1324,18 +1208,11 @@ static void iep_remove(struct platform_device *pdev)
 {
 	struct iep_dev *iep = platform_get_drvdata(pdev);
 
-	/*
-	 * Let a running job finish and keep the m2m core from starting new
-	 * ones; files that are still open only see -ENODEV from now on.
-	 */
 	v4l2_m2m_suspend(iep->m2m_dev);
 	video_unregister_device(&iep->vfd);
 	cancel_delayed_work_sync(&iep->watchdog_work);
 
-	/*
-	 * Make sure the clocks are off before devres puts them: disabling
-	 * runtime PM drops a pending autosuspend without suspending.
-	 */
+	/* Disabling runtime PM drops a pending autosuspend */
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))
@@ -1352,7 +1229,6 @@ static int iep_suspend(struct device *dev)
 	struct iep_dev *iep = dev_get_drvdata(dev);
 	int ret;
 
-	/* Wait for the running job, then power down */
 	v4l2_m2m_suspend(iep->m2m_dev);
 
 	ret = pm_runtime_force_suspend(dev);
@@ -1368,7 +1244,7 @@ static int iep_resume(struct device *dev)
 	int ret;
 
 	ret = pm_runtime_force_resume(dev);
-	/* On error, let the queued jobs fail rather than wait forever */
+	/* Even on error, so that queued jobs fail instead of hanging */
 	v4l2_m2m_resume(iep->m2m_dev);
 
 	return ret;

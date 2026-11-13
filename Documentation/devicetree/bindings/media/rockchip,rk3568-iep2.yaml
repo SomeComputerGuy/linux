@@ -10,11 +10,8 @@ maintainers:
   - Arun Iyengar <aiyengar1990@gmail.com>
 
 description:
-  The IEP2 (image enhancement processor, version 2) found in the Rockchip
-  RK3568 and RK3588 SoCs is a memory to memory video deinterlacer. It
-  supports intra-field and motion-adaptive, motion-compensated
-  deinterlacing of YUV 4:2:0 and 4:2:2 semi-planar frames. It is connected
-  to its own IOMMU, with which it shares its interrupt line.
+  Memory to memory video deinterlacer of the Rockchip RK3568 and RK3588
+  SoCs. It has its own IOMMU, with which it shares its interrupt line.
 
 properties:
   compatible:
