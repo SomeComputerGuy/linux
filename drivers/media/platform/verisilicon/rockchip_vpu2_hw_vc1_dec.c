@@ -440,8 +440,8 @@ static const u8 *vc1_bitplane_data(const struct v4l2_ctrl_vc1_bitplanes *bp,
 /*
  * Fill the bitplane buffer and return the enable bits of register 121.
  *
- * The hardware reads 10 macroblocks per 32-bit word, the first one in the
- * most significant bits, 3 bits per macroblock: plane 0 in the most
+ * The hardware reads 10 macroblocks per big-endian 32-bit word, the first
+ * one in the most significant bits, 3 bits per macroblock: plane 0 in the most
  * significant bit. A plane is enabled unless it is unused or coded in raw
  * mode; an enabled plane which is not in the picture header reads zeros.
  */
@@ -449,7 +449,7 @@ static u32 vc1_write_bitplanes(struct hantro_ctx *ctx, const struct vc1_run *r,
 			       unsigned int num_mbs)
 {
 	const struct v4l2_ctrl_vc1_picture_layer *pic = r->pic;
-	u32 *buf = ctx->vc1_dec.bitplanes.cpu;
+	__be32 *buf = ctx->vc1_dec.bitplanes.cpu;
 	const u8 *plane[3] = {};
 	bool enable[3] = {};
 	unsigned int i, n, words;
@@ -484,7 +484,7 @@ static u32 vc1_write_bitplanes(struct hantro_ctx *ctx, const struct vc1_run *r,
 					bits |= BIT(2 - p);
 			word = (word << 3) | bits;
 		}
-		buf[i] = word << 2;
+		buf[i] = cpu_to_be32(word << 2);
 	}
 
 	return VDPU_REG_BITPLANE0_E(enable[0]) |
