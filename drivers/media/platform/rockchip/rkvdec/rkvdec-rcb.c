@@ -9,7 +9,7 @@
 #include "rkvdec.h"
 #include "rkvdec-rcb.h"
 
-#include <linux/iommu.h>
+#include <linux/dma-mapping.h>
 #include <linux/genalloc.h>
 #include <linux/sizes.h>
 #include <linux/types.h>
@@ -76,8 +76,8 @@ void rkvdec_free_rcb(struct rkvdec_dev *rkvdec, struct rkvdec_core *core)
 		case RKVDEC_ALLOC_SRAM:
 			virt_addr = (unsigned long)cfg->rcb_bufs[i].cpu;
 
-			if (rkvdec->iommu_global_domain)
-				iommu_unmap(rkvdec->iommu_global_domain, virt_addr, rcb_size);
+			dma_unmap_resource(rkvdec->main_core->dev, cfg->rcb_bufs[i].dma,
+					   rcb_size, DMA_BIDIRECTIONAL, 0);
 			gen_pool_free(core->sram_pool, virt_addr, rcb_size);
 			break;
 		case RKVDEC_ALLOC_DMA:
@@ -142,29 +142,18 @@ int rkvdec_allocate_rcb(struct rkvdec_dev *rkvdec, struct rkvdec_core *core,
 							SZ_4K);
 		}
 
-		/* If an IOMMU is used, map the SRAM address through it */
-		if (cpu && rkvdec->iommu_global_domain) {
-			unsigned long virt_addr = (unsigned long)cpu;
+		/* gen_pool returns the physical address of the SRAM */
+		if (cpu) {
 			phys_addr_t phys_addr = dma;
 
-			ret = iommu_map(rkvdec->iommu_global_domain, virt_addr, phys_addr,
-					rcb_size, IOMMU_READ | IOMMU_WRITE, 0);
-			if (ret) {
-				gen_pool_free(core->sram_pool,
-					      (unsigned long)cpu,
-					      rcb_size);
+			dma = dma_map_resource(rkvdec->main_core->dev, phys_addr, rcb_size,
+					       DMA_BIDIRECTIONAL, 0);
+			if (dma_mapping_error(rkvdec->main_core->dev, dma)) {
+				gen_pool_free(core->sram_pool, (unsigned long)cpu, rcb_size);
 				cpu = NULL;
-				goto ram_fallback;
 			}
-
-			/*
-			 * The registers will be configured with the virtual
-			 * address so that it goes through the IOMMU
-			 */
-			dma = virt_addr;
 		}
 
-ram_fallback:
 		/* Fallback to RAM */
 		if (!cpu) {
 			cpu = dma_alloc_coherent(rkvdec->main_core->dev,
