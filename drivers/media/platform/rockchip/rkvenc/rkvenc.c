@@ -21,6 +21,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_opp.h>
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <media/v4l2-event.h>
@@ -1258,6 +1259,40 @@ static void rkvenc_free_empty_domain(void *data)
 	iommu_domain_free(data);
 }
 
+/* Run the core clock at its OPP, which sets the minimum supply voltage. */
+static int rkvenc_core_init_opp(struct device *dev)
+{
+	static const char * const clk_names[] = { "core", NULL };
+	static const char * const reg_names[] = { "venc", NULL };
+	struct dev_pm_opp_config config = { .clk_names = clk_names };
+	unsigned long freq = ULONG_MAX;
+	struct dev_pm_opp *opp;
+	int ret;
+
+	if (!device_property_present(dev, "operating-points-v2"))
+		return 0;
+
+	if (device_property_present(dev, "venc-supply"))
+		config.regulator_names = reg_names;
+
+	ret = devm_pm_opp_set_config(dev, &config);
+	if (ret)
+		return ret;
+
+	ret = devm_pm_opp_of_add_table(dev);
+	if (ret)
+		return ret;
+
+	opp = dev_pm_opp_find_freq_floor(dev, &freq);
+	if (IS_ERR(opp))
+		return PTR_ERR(opp);
+
+	ret = dev_pm_opp_set_opp(dev, opp);
+	dev_pm_opp_put(opp);
+
+	return ret;
+}
+
 static int rkvenc_core_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -1288,6 +1323,10 @@ static int rkvenc_core_probe(struct platform_device *pdev)
 	if (IS_ERR(core->core_clk))
 		return dev_err_probe(dev, PTR_ERR(core->core_clk),
 				     "cannot get core clock\n");
+
+	ret = rkvenc_core_init_opp(dev);
+	if (ret)
+		return dev_err_probe(dev, ret, "cannot set the OPP\n");
 
 	core->rstc = devm_reset_control_array_get_optional_exclusive(dev);
 	if (IS_ERR(core->rstc))
