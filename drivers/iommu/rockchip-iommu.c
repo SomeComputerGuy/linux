@@ -374,14 +374,6 @@ static void rk_iommu_zap_lines(struct rk_iommu *iommu, dma_addr_t iova_start,
 	}
 }
 
-/*
- * The banks of one IOMMU are commanded together but don't always share one
- * state: a reset of the master, or a FORCE_RESET that times out, can put one
- * bank into bypass and leave another one translating. The helpers below look
- * at every bank on its own, so that no command is skipped for a bank only
- * because another one is in a different state.
- */
-
 /* Every bank that translates is stalled (a bank in bypass cannot stall). */
 static bool rk_iommu_is_stall_active(struct rk_iommu *iommu)
 {
