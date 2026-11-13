@@ -19,6 +19,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/videodev2.h>
 #include <linux/workqueue.h>
@@ -1932,7 +1933,6 @@ static const struct component_master_ops hantro_master_ops = {
 static int hantro_probe(struct platform_device *pdev)
 {
 	struct component_match *cmatch = NULL;
-	const struct of_device_id *match;
 	unsigned int num_cores;
 	struct hantro_dev *vpu;
 	int ret;
@@ -1947,8 +1947,9 @@ static int hantro_probe(struct platform_device *pdev)
 	spin_lock_init(&vpu->irqlock);
 	spin_lock_init(&vpu->cores_lock);
 
-	match = of_match_node(of_hantro_match, pdev->dev.of_node);
-	vpu->variant = match->data;
+	vpu->variant = device_get_match_data(&pdev->dev);
+	if (!vpu->variant)
+		return -ENODEV;
 
 	ret = hantro_get_core_role(vpu, &cmatch, &num_cores);
 	if (ret < 0)
@@ -1961,8 +1962,7 @@ static int hantro_probe(struct platform_device *pdev)
 	 * nxp,imx8mq-vpu-g1 or nxp,imx8mq-vpu-g2 instead.
 	 */
 	if (of_device_is_compatible(pdev->dev.of_node, "nxp,imx8mq-vpu"))
-		dev_warn(&pdev->dev, "%s compatible is deprecated\n",
-			 match->compatible);
+		dev_warn(&pdev->dev, "nxp,imx8mq-vpu compatible is deprecated\n");
 
 	if (vpu->role == HANTRO_CORE_SECONDARY) {
 		platform_set_drvdata(pdev, vpu);
