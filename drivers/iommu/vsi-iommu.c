@@ -495,7 +495,7 @@ static int vsi_iommu_map(struct iommu_domain *domain, unsigned long _iova,
 
 static void vsi_iommu_disable(struct vsi_iommu *iommu)
 {
-	/* The hardware can't be disabled once enabled: only stop the TLB flushes */
+	writel(0, iommu->regs + VSI_MMU_AHB_CONTROL_BASE);
 	iommu->enable = false;
 }
 
@@ -758,7 +758,7 @@ static int __maybe_unused vsi_iommu_suspend(struct device *dev)
 {
 	struct vsi_iommu *iommu = dev_get_drvdata(dev);
 
-	vsi_iommu_disable(iommu);
+	iommu->enable = false;
 
 	clk_bulk_disable(iommu->num_clocks, iommu->clocks);
 
