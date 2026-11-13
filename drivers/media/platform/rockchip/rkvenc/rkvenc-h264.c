@@ -342,14 +342,38 @@ static void rkvenc_h264_setup_syntax(struct rkvenc_core *core,
 	rkvenc_set(core, VEPU580_RDO_CFG, val);
 }
 
+static void rkvenc_h264_setup_qp(struct rkvenc_h264_ctx *h264,
+				 struct rkvenc_core *core)
+{
+	const struct v4l2_h264_enc_state *state = &h264->enc.state_active;
+	const struct v4l2_h264_enc_rc *rc = &h264->enc.rc;
+
+	/*
+	 * In CBR and VBR mode the frame size target of the rate control is
+	 * handed to the hardware row rate control, which adapts the QP of each
+	 * macroblock row by up to the row_rc_qp_range parameter.
+	 */
+	h264->hw_rc = rc->mode &&
+		      (rc->mode->type == V4L2_H264_ENC_RC_TYPE_CBR ||
+		       rc->mode->type == V4L2_H264_ENC_RC_TYPE_VBR) &&
+		      READ_ONCE(rkvenc_row_rc_qp_range);
+	if (h264->hw_rc)
+		vepu580_setup_row_rc(core, &vepu580_h264_row_rc, rc->qp,
+				     state->qp_min, state->qp_max,
+				     min(READ_ONCE(rkvenc_row_rc_qp_range), 15U),
+				     (u64)rc->size * 8,
+				     state->width_mbs * state->height_mbs,
+				     state->width_mbs);
+	else
+		vepu580_setup_fixed_qp(core, rc->qp);
+}
+
 static int rkvenc_h264_run(struct rkvenc_ctx *ctx, struct rkvenc_core *core,
 			   struct rkvenc_run *run)
 {
 	struct rkvenc_h264_ctx *h264 = ctx->priv;
 	struct v4l2_h264_enc *enc = &h264->enc;
 	const struct v4l2_h264_enc_state *state = &enc->state_active;
-	const struct v4l2_h264_enc_rc *rc = &enc->rc;
-	unsigned int mbs;
 	bool intra;
 	int ret;
 
@@ -366,7 +390,6 @@ static int rkvenc_h264_run(struct rkvenc_ctx *ctx, struct rkvenc_core *core,
 		return -ENOSPC;
 
 	intra = state->encode.slice_type == V4L2_H264_SLICE_TYPE_I;
-	mbs = state->width_mbs * state->height_mbs;
 
 	/* A P frame must have a reconstructed reference to read. */
 	if (!intra && (!enc->ref.l0_active_count ||
@@ -379,26 +402,29 @@ static int rkvenc_h264_run(struct rkvenc_ctx *ctx, struct rkvenc_core *core,
 	vepu580_setup_me(core, state->width_mbs, state->height_mbs,
 			 state->sps.level_idc, intra);
 	vepu580_setup_h264_tuning(ctx->dev, core, intra);
-
-	/*
-	 * In CBR and VBR mode the frame size target of the rate control is
-	 * handed to the hardware row rate control, which adapts the QP of each
-	 * macroblock row by up to the row_rc_qp_range parameter.
-	 */
-	h264->hw_rc = rc->mode &&
-		      (rc->mode->type == V4L2_H264_ENC_RC_TYPE_CBR ||
-		       rc->mode->type == V4L2_H264_ENC_RC_TYPE_VBR) &&
-		      READ_ONCE(rkvenc_row_rc_qp_range);
-	if (h264->hw_rc)
-		vepu580_setup_row_rc(core, &vepu580_h264_row_rc, rc->qp,
-				     state->qp_min, state->qp_max,
-				     min(READ_ONCE(rkvenc_row_rc_qp_range), 15U),
-				     (u64)rc->size * 8,
-				     mbs, state->width_mbs);
-	else
-		vepu580_setup_fixed_qp(core, rc->qp);
+	rkvenc_h264_setup_qp(h264, core);
 
 	return 0;
+}
+
+/* The hardware writes the slice header: a second pass only needs the QP. */
+static int rkvenc_h264_next_pass(struct rkvenc_ctx *ctx,
+				 struct rkvenc_core *core,
+				 struct rkvenc_run *run)
+{
+	struct rkvenc_h264_ctx *h264 = ctx->priv;
+	u64 bytes = run->hdr_bytes + run->fb.bs_len;
+
+	if (!run->fb.bs_len || bytes > rkvenc_dst_size(run) ||
+	    !v4l2_h264_enc_reencode(&h264->enc, bytes))
+		return 0;
+
+	rkvenc_set(core, VEPU580_ADR_BSBS,
+		   rkvenc_dst_addr(run) + run->hdr_bytes);
+	rkvenc_update(core, VEPU580_ENC_PIC, VEPU580_ENC_PIC_PIC_QP, 0);
+	rkvenc_h264_setup_qp(h264, core);
+
+	return RKVENC_PASS_AGAIN;
 }
 
 static void rkvenc_h264_done(struct rkvenc_ctx *ctx, struct rkvenc_run *run,
@@ -447,6 +473,7 @@ static const struct rkvenc_codec_ops rkvenc_h264_ops = {
 	.start = rkvenc_h264_start,
 	.stop = rkvenc_h264_stop,
 	.run = rkvenc_h264_run,
+	.next_pass = rkvenc_h264_next_pass,
 	.done = rkvenc_h264_done,
 };
 
