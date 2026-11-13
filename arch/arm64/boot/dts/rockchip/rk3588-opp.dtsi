@@ -255,6 +255,15 @@
 			opp-microvolt = <850000 850000 850000>;
 		};
 	};
+
+	vepu580_opp_table: opp-table-vepu580 {
+		compatible = "operating-points-v2";
+
+		opp-800000000 {
+			opp-hz = /bits/ 64 <800000000>;
+			opp-microvolt = <800000 800000 850000>;
+		};
+	};
 };
 
 &cpu_b0 {
@@ -303,4 +312,12 @@
 
 &rknn_core_2 {
 	operating-points-v2 = <&npu_opp_table>;
+};
+
+&vepu580_0 {
+	operating-points-v2 = <&vepu580_opp_table>;
+};
+
+&vepu580_1 {
+	operating-points-v2 = <&vepu580_opp_table>;
 };
