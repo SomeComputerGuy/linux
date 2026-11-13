@@ -95,27 +95,31 @@ static bool rkvdec_is_valid_fmt(struct rkvdec_ctx *ctx, u32 fourcc,
 	return false;
 }
 
-static u64 rkvdec_colmv_size(u32 width, u32 height)
+static u64 rkvdec_colmv_size(u32 fourcc, u32 width, u32 height)
 {
 	return 128ULL * DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(height, 16);
 }
 
-/*
- * The VDPU381 stores co-located motion vectors compressed, in segments of
- * 64x16 pixels, with a segment header (rows padded to 16 headers)
- * and up to 1 KiB of payload. That's the bound the vendor code allocates;
- * how much is used depends on the content, and can be more than the
- * uncompressed layout of rkvdec_colmv_size() takes.
- */
-static u64 vdpu381_colmv_size(u32 width, u32 height)
+/* Compressed colmv size, RK3588 TRM Part1 "Output frame colmv buffer size" */
+static u64 vdpu381_colmv_seg_size(u32 width, u32 height, u32 ctu_size,
+				  u32 colmv_size, u32 colmv_bytes)
 {
-	u32 seg_w = DIV_ROUND_UP(width, 64);
-	u32 seg_h = DIV_ROUND_UP(height, 16);
+	u64 seg_w = DIV_ROUND_UP(width, 64 * colmv_size * colmv_size / ctu_size);
+	u64 seg_h = DIV_ROUND_UP(height, ctu_size);
 
-	return ALIGN(ALIGN(seg_w, 16) * seg_h + seg_w * seg_h * SZ_1K, 128);
+	return ALIGN(ALIGN(seg_w, 16) * seg_h + seg_w * seg_h * 64 * colmv_bytes, 128);
 }
 
-static u64 vdpu383_colmv_size(u32 width, u32 height)
+static u64 vdpu381_colmv_size(u32 fourcc, u32 width, u32 height)
+{
+	/* 16 bytes per H.264 vector as in MPP, not the TRM's 8 */
+	if (fourcc == V4L2_PIX_FMT_H264_SLICE)
+		return vdpu381_colmv_seg_size(width, height, 16, 4, 16);
+
+	return rkvdec_colmv_size(fourcc, width, height);
+}
+
+static u64 vdpu383_colmv_size(u32 fourcc, u32 width, u32 height)
 {
 	return (u64)ALIGN(width, 64) * ALIGN(height, 16);
 }
@@ -148,7 +152,8 @@ static int rkvdec_fill_decoded_pixfmt(struct rkvdec_ctx *ctx,
 	}
 
 	if (check_add_overflow(plane->sizeimage,
-			       variant->ops->colmv_size(pix_mp->width, pix_mp->height),
+			       variant->ops->colmv_size(ctx->coded_fmt_desc->fourcc,
+							pix_mp->width, pix_mp->height),
 			       &plane->sizeimage))
 		return -EINVAL;
 
@@ -164,7 +169,8 @@ static void rkvdec_update_colmv_offset(struct rkvdec_ctx *ctx)
 	const struct v4l2_pix_format_mplane *pix_mp = &ctx->decoded_fmt.fmt.pix_mp;
 
 	ctx->colmv_offset = pix_mp->plane_fmt[0].sizeimage -
-		ctx->dev->variant->ops->colmv_size(pix_mp->width, pix_mp->height);
+		ctx->dev->variant->ops->colmv_size(ctx->coded_fmt_desc->fourcc,
+						   pix_mp->width, pix_mp->height);
 }
 
 static void rkvdec_reset_fmt(struct rkvdec_ctx *ctx, struct v4l2_format *f,
