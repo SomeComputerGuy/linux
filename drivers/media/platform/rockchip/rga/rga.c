@@ -1092,12 +1092,8 @@ static int rga_alloc_empty_domain(struct rga_core *core)
 		return 0;
 
 	domain = iommu_paging_domain_alloc(core->dev);
-	if (IS_ERR(domain)) {
-		/* Not fatal, the IOMMU just won't be restored after a reset */
-		dev_warn(core->dev, "Failed to allocate an empty IOMMU domain: %pe\n",
-			 domain);
-		return 0;
-	}
+	if (IS_ERR(domain))
+		return PTR_ERR(domain);
 
 	core->empty_domain = domain;
 
