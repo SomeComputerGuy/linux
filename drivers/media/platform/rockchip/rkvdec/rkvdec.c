@@ -19,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
+#include <linux/overflow.h>
 #include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/pm.h>
@@ -94,48 +95,75 @@ static bool rkvdec_is_valid_fmt(struct rkvdec_ctx *ctx, u32 fourcc,
 	return false;
 }
 
-static u32 rkvdec_colmv_size(u16 width, u16 height)
+static u64 rkvdec_colmv_size(u32 fourcc, u32 width, u32 height)
 {
-	return 128 * DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(height, 16);
+	return 128ULL * DIV_ROUND_UP(width, 16) * DIV_ROUND_UP(height, 16);
 }
 
-/*
- * The VDPU381 stores co-located motion vectors compressed, in segments of
- * 64x16 pixels, with a segment header (rows padded to 16 headers)
- * and up to 1 KiB of payload. That's the bound the vendor code allocates;
- * how much is used depends on the content, and can be more than the
- * uncompressed layout of rkvdec_colmv_size() takes.
- */
-static u32 vdpu381_colmv_size(u16 width, u16 height)
+/* Compressed colmv size, RK3588 TRM Part1 "Output frame colmv buffer size" */
+static u64 vdpu381_colmv_seg_size(u32 width, u32 height, u32 ctu_size,
+				  u32 colmv_size, u32 colmv_bytes)
 {
-	u32 seg_w = DIV_ROUND_UP(width, 64);
-	u32 seg_h = DIV_ROUND_UP(height, 16);
+	u64 seg_w = DIV_ROUND_UP(width, 64 * colmv_size * colmv_size / ctu_size);
+	u64 seg_h = DIV_ROUND_UP(height, ctu_size);
 
-	return ALIGN(ALIGN(seg_w, 16) * seg_h + seg_w * seg_h * SZ_1K, 128);
+	return ALIGN(ALIGN(seg_w, 16) * seg_h + seg_w * seg_h * 64 * colmv_bytes, 128);
 }
 
-static u32 vdpu383_colmv_size(u16 width, u16 height)
+static u64 vdpu381_colmv_size(u32 fourcc, u32 width, u32 height)
 {
-	return ALIGN(width, 64) * ALIGN(height, 16);
+	/* 16 bytes per H.264 vector as in MPP, not the TRM's 8 */
+	if (fourcc == V4L2_PIX_FMT_H264_SLICE)
+		return vdpu381_colmv_seg_size(width, height, 16, 4, 16);
+
+	/* The HEVC CTU size is not known here: take the largest */
+	if (fourcc == V4L2_PIX_FMT_HEVC_SLICE)
+		return max3(vdpu381_colmv_seg_size(width, height, 16, 16, 16),
+			    vdpu381_colmv_seg_size(width, height, 32, 16, 16),
+			    vdpu381_colmv_seg_size(width, height, 64, 16, 16));
+
+	return rkvdec_colmv_size(fourcc, width, height);
 }
 
-static void rkvdec_fill_decoded_pixfmt(struct rkvdec_ctx *ctx,
-				       struct v4l2_pix_format_mplane *pix_mp)
+static u64 vdpu383_colmv_size(u32 fourcc, u32 width, u32 height)
+{
+	return (u64)ALIGN(width, 64) * ALIGN(height, 16);
+}
+
+/* TEST (vp9diag DEV run only, not for adoption) */
+static bool vp9_test_bpl256;
+module_param(vp9_test_bpl256, bool, 0644);
+
+static int rkvdec_fill_decoded_pixfmt(struct rkvdec_ctx *ctx,
+				      struct v4l2_pix_format_mplane *pix_mp)
 {
 	const struct rkvdec_variant *variant = ctx->dev->variant;
 	struct v4l2_plane_pix_format *plane = &pix_mp->plane_fmt[0];
 	u32 aligned_bpl;
+	int ret;
 
-	v4l2_fill_pixfmt_mp(pix_mp, pix_mp->pixelformat, pix_mp->width, pix_mp->height);
+	ret = v4l2_fill_pixfmt_mp(pix_mp, pix_mp->pixelformat, pix_mp->width, pix_mp->height);
+	if (ret)
+		return ret;
 
 	/* ensure bpl is 64 byte aligned and scale sizeimage accordingly. */
 	aligned_bpl = ALIGN(plane->bytesperline, 64);
 	if (aligned_bpl != plane->bytesperline) {
-		plane->sizeimage = plane->sizeimage / plane->bytesperline * aligned_bpl;
+		u64 size = (u64)plane->sizeimage / plane->bytesperline * aligned_bpl;
+
+		if (size > U32_MAX)
+			return -EINVAL;
+		plane->sizeimage = size;
 		plane->bytesperline = aligned_bpl;
 	}
 
-	plane->sizeimage += variant->ops->colmv_size(pix_mp->width, pix_mp->height);
+	if (check_add_overflow(plane->sizeimage,
+			       variant->ops->colmv_size(ctx->coded_fmt_desc->fourcc,
+							pix_mp->width, pix_mp->height),
+			       &plane->sizeimage))
+		return -EINVAL;
+
+	return 0;
 }
 
 /*
@@ -147,7 +175,8 @@ static void rkvdec_update_colmv_offset(struct rkvdec_ctx *ctx)
 	const struct v4l2_pix_format_mplane *pix_mp = &ctx->decoded_fmt.fmt.pix_mp;
 
 	ctx->colmv_offset = pix_mp->plane_fmt[0].sizeimage -
-		ctx->dev->variant->ops->colmv_size(pix_mp->width, pix_mp->height);
+		ctx->dev->variant->ops->colmv_size(ctx->coded_fmt_desc->fourcc,
+						   pix_mp->width, pix_mp->height);
 }
 
 static void rkvdec_reset_fmt(struct rkvdec_ctx *ctx, struct v4l2_format *f,
@@ -162,18 +191,24 @@ static void rkvdec_reset_fmt(struct rkvdec_ctx *ctx, struct v4l2_format *f,
 	f->fmt.pix_mp.xfer_func = V4L2_XFER_FUNC_DEFAULT;
 }
 
-static void rkvdec_reset_decoded_fmt(struct rkvdec_ctx *ctx)
+static int rkvdec_reset_decoded_fmt(struct rkvdec_ctx *ctx)
 {
-	struct v4l2_format *f = &ctx->decoded_fmt;
+	struct v4l2_format f;
 	u32 fourcc;
+	int ret;
 
 	fourcc = rkvdec_enum_decoded_fmt(ctx, 0, ctx->image_fmt);
-	rkvdec_reset_fmt(ctx, f, fourcc);
-	f->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-	f->fmt.pix_mp.width = ctx->coded_fmt.fmt.pix_mp.width;
-	f->fmt.pix_mp.height = ctx->coded_fmt.fmt.pix_mp.height;
-	rkvdec_fill_decoded_pixfmt(ctx, &f->fmt.pix_mp);
+	rkvdec_reset_fmt(ctx, &f, fourcc);
+	f.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	f.fmt.pix_mp.width = ctx->coded_fmt.fmt.pix_mp.width;
+	f.fmt.pix_mp.height = ctx->coded_fmt.fmt.pix_mp.height;
+	ret = rkvdec_fill_decoded_pixfmt(ctx, &f.fmt.pix_mp);
+	if (ret)
+		return ret;
+
+	ctx->decoded_fmt = f;
 	rkvdec_update_colmv_offset(ctx);
+	return 0;
 }
 
 static int rkvdec_try_ctrl(struct v4l2_ctrl *ctrl)
@@ -191,8 +226,9 @@ static int rkvdec_s_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct rkvdec_ctx *ctx = container_of(ctrl->handler, struct rkvdec_ctx, ctrl_hdl);
 	const struct rkvdec_coded_fmt_desc *desc = ctx->coded_fmt_desc;
-	enum rkvdec_image_fmt image_fmt;
+	enum rkvdec_image_fmt image_fmt, old_image_fmt;
 	struct vb2_queue *vq;
+	int ret;
 
 	if (ctrl->id == V4L2_CID_STATELESS_HEVC_EXT_SPS_ST_RPS) {
 		ctx->has_sps_st_rps |= !!(ctrl->has_changed);
@@ -215,8 +251,13 @@ static int rkvdec_s_ctrl(struct v4l2_ctrl *ctrl)
 		if (vb2_is_streaming(vq))
 			return -EBUSY;
 
+		old_image_fmt = ctx->image_fmt;
 		ctx->image_fmt = image_fmt;
-		rkvdec_reset_decoded_fmt(ctx);
+		ret = rkvdec_reset_decoded_fmt(ctx);
+		if (ret) {
+			ctx->image_fmt = old_image_fmt;
+			return ret;
+		}
 	}
 
 	return 0;
@@ -898,10 +939,9 @@ static int rkvdec_try_capture_fmt(struct file *file, void *priv,
 				       &pix_mp->height,
 				       &coded_desc->frmsize);
 
-	rkvdec_fill_decoded_pixfmt(ctx, pix_mp);
 	pix_mp->field = V4L2_FIELD_NONE;
 
-	return 0;
+	return rkvdec_fill_decoded_pixfmt(ctx, pix_mp);
 }
 
 static int rkvdec_try_output_fmt(struct file *file, void *priv,
@@ -970,8 +1010,9 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 {
 	struct rkvdec_ctx *ctx = file_to_rkvdec_ctx(file);
 	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
-	const struct rkvdec_coded_fmt_desc *desc;
-	struct v4l2_format *cap_fmt;
+	const struct rkvdec_coded_fmt_desc *desc, *old_desc;
+	enum rkvdec_image_fmt old_image_fmt;
+	struct v4l2_format *cap_fmt, old_fmt;
 	struct vb2_queue *peer_vq, *vq;
 	bool res_change;
 	int ret;
@@ -1005,6 +1046,9 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 	desc = rkvdec_find_coded_fmt_desc(ctx, f->fmt.pix_mp.pixelformat);
 	if (!desc)
 		return -EINVAL;
+	old_desc = ctx->coded_fmt_desc;
+	old_fmt = ctx->coded_fmt;
+	old_image_fmt = ctx->image_fmt;
 	ctx->coded_fmt_desc = desc;
 	ctx->coded_fmt = *f;
 
@@ -1031,7 +1075,13 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 	 * A frame size change of a running stream keeps the image format
 	 * (bit depth, chroma subsampling) of the stream.
 	 */
-	rkvdec_reset_decoded_fmt(ctx);
+	ret = rkvdec_reset_decoded_fmt(ctx);
+	if (ret) {
+		ctx->coded_fmt_desc = old_desc;
+		ctx->coded_fmt = old_fmt;
+		ctx->image_fmt = old_image_fmt;
+		return ret;
+	}
 
 	/* Propagate colorspace information to capture. */
 	cap_fmt = &ctx->decoded_fmt;
@@ -2135,7 +2185,9 @@ static int rkvdec_open(struct file *filp)
 	WRITE_ONCE(rkvdec->next_film_idx, ret < RKVDEC_MAX_FILM_IDX ? ret + 1 : 1);
 
 	rkvdec_reset_coded_fmt(ctx);
-	rkvdec_reset_decoded_fmt(ctx);
+	ret = rkvdec_reset_decoded_fmt(ctx);
+	if (ret)
+		goto err_free_film;
 	v4l2_fh_init(&ctx->fh, video_devdata(filp));
 
 	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(rkvdec->m2m_dev, ctx,
