@@ -676,6 +676,14 @@
 	status = "okay";
 };
 
+&vepu580_0 {
+	venc-supply = <&vdd_vdenc_s0>;
+};
+
+&vepu580_1 {
+	venc-supply = <&vdd_vdenc_s0>;
+};
+
 &vop {
 	status = "okay";
 };
