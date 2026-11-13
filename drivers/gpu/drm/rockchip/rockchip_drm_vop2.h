@@ -32,7 +32,6 @@
 #define VOP2_FEATURE_HAS_VO1_GRF	BIT(2)
 #define VOP2_FEATURE_HAS_VOP_GRF	BIT(3)
 #define VOP2_FEATURE_HAS_SYS_PMU	BIT(4)
-#define VOP2_FEATURE_AXI_BALANCE	BIT(5)
 
 #define WIN_FEATURE_AFBDC		BIT(0)
 #define WIN_FEATURE_CLUSTER		BIT(1)
@@ -234,62 +233,6 @@ struct vop2_win {
 	 * of, as programmed
 	 */
 	struct vop2_win *splice_owner;
-};
-
-/**
- * struct vop2_axi_fetch - estimated fetch of a window
- * @load: average fetch rate, bytes/s
- * @peak: fetch rate while the lines of the window are scanned out, bytes/s
- * @y1: first display line of the window on video port @vp
- * @y2: last display line + 1
- * @vp: video port the window fetches for
- */
-struct vop2_axi_fetch {
-	u64 load;
-	u64 peak;
-	u16 y1;
-	u16 y2;
-	u8 vp;
-};
-
-/**
- * struct vop2_axi_win - AXI read port use of a window
- * @f: estimated fetch, zero if the window doesn't fetch
- * @bus: AXI read port the window fetches through, or last fetched through
- * @active: the window fetches
- * @owner: 1 + index of the window whose plane this window shows the right
- *	half of on a splicing video port, 0 if it shows its own plane
- */
-struct vop2_axi_win {
-	struct vop2_axi_fetch f;
-	u8 bus;
-	bool active;
-	u8 owner;
-};
-
-/**
- * struct vop2_axi_state - AXI read port assignment of all windows
- * @base: private object state
- * @win: one entry per window, indexed like &vop2.win
- */
-struct vop2_axi_state {
-	struct drm_private_state base;
-	struct vop2_axi_win win[];
-};
-
-/**
- * struct vop2_plane_state - plane state of a window
- * @base: DRM plane state
- * @axi_bus: AXI read port the window fetches through, the default one of
- *	the window unless the atomic check assigned one
- *	(VOP2_FEATURE_AXI_BALANCE)
- * @splice_axi_bus: AXI read port of the window that shows the right half of
- *	the plane on a splicing video port
- */
-struct vop2_plane_state {
-	struct drm_plane_state base;
-	u8 axi_bus;
-	u8 splice_axi_bus;
 };
 
 /**
@@ -573,12 +516,6 @@ struct vop2 {
 	 * take effect in sequence.
 	 */
 	struct mutex ovl_lock;
-
-	/**
-	 * @axi_obj: AXI read port assignment of the windows (&struct
-	 * vop2_axi_state), with VOP2_FEATURE_AXI_BALANCE only
-	 */
-	struct drm_private_obj axi_obj;
 
 	/* must be put at the end of the struct */
 	struct vop2_win win[];
