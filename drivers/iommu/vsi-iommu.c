@@ -723,8 +723,10 @@ static int vsi_iommu_probe(struct platform_device *pdev)
 		return err;
 
 	iommu->irq = platform_get_irq(pdev, 0);
-	if (iommu->irq < 0)
-		return iommu->irq;
+	if (iommu->irq < 0) {
+		err = iommu->irq;
+		goto err_unprepare_clocks;
+	}
 
 	err = devm_request_irq(iommu->dev, iommu->irq, vsi_iommu_irq,
 			       IRQF_SHARED, dev_name(dev), iommu);
@@ -786,11 +788,6 @@ static int __maybe_unused vsi_iommu_resume(struct device *dev)
 	ret = clk_bulk_enable(iommu->num_clocks, iommu->clocks);
 	if (ret)
 		return ret;
-
-	if (READ_ONCE(test_disable) &&
-	    atomic_inc_return(&test_disable_logs) <= TEST_DISABLE_MAX_LOGS)
-		dev_info(dev, "TEST vsi resume ctrl=%#x\n",
-			 readl(iommu->regs + VSI_MMU_AHB_CONTROL_BASE));
 
 	spin_lock_irqsave(&iommu->lock, flags);
 	if (iommu->domain)
