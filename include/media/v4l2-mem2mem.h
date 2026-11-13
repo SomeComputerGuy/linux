@@ -270,6 +270,9 @@ void v4l2_m2m_buf_done_and_job_finish(struct v4l2_m2m_dev *m2m_dev,
  * The behaviour seen by userspace is the same as if the jobs had been
  * finished with v4l2_m2m_buf_done_and_job_finish() when the hardware is done.
  *
+ * The framework doesn't wait for detached jobs: the driver's stop_streaming()
+ * must wait for them.
+ *
  * Return: true if the buffers were detached and the job finished.
  */
 bool v4l2_m2m_buf_detach_and_job_finish(struct v4l2_m2m_dev *m2m_dev,
