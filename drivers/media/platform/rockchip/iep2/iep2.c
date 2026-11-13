@@ -696,10 +696,10 @@ static void iep_fill_pix(struct v4l2_pix_format_mplane *pix,
 	struct v4l2_plane_pix_format *plane = &pix->plane_fmt[0];
 	u32 width, height, bpl;
 
-	width = clamp(ALIGN(pix->width, IEP_TILE_W),
-		      IEP_MIN_WIDTH, IEP_MAX_WIDTH);
-	height = clamp(ALIGN(pix->height, IEP_TILE_H),
-		       IEP_MIN_HEIGHT, IEP_MAX_HEIGHT);
+	width = ALIGN(clamp(pix->width, IEP_MIN_WIDTH, IEP_MAX_WIDTH),
+		      IEP_TILE_W);
+	height = ALIGN(clamp(pix->height, IEP_MIN_HEIGHT, IEP_MAX_HEIGHT),
+		       IEP_TILE_H);
 
 	bpl = ALIGN(plane->bytesperline, IEP_STRIDE_ALIGN);
 	bpl = clamp_t(u32, bpl, width,
@@ -1003,7 +1003,7 @@ static int iep_open(struct file *file)
 
 	ret = iep_ctrls_init(ctx);
 	if (ret)
-		goto err_fh_exit;
+		goto err_free_ctrls;
 
 	if (mutex_lock_interruptible(&iep->mutex)) {
 		ret = -ERESTARTSYS;
@@ -1023,7 +1023,6 @@ static int iep_open(struct file *file)
 
 err_free_ctrls:
 	v4l2_ctrl_handler_free(&ctx->ctrl_handler);
-err_fh_exit:
 	v4l2_fh_exit(&ctx->fh);
 	kfree(ctx);
 	return ret;

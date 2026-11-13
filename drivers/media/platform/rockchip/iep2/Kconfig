@@ -9,8 +9,8 @@ config VIDEO_ROCKCHIP_IEP2
 	help
 	  Support for the IEP2 (image enhancement processor) found in the
 	  Rockchip RK3568 and RK3588 SoCs. It is exposed as a V4L2 memory to
-	  memory device that deinterlaces NV12/NV16 frames, using either
-	  intra-field (bob) or motion-adaptive interpolation.
+	  memory device that deinterlaces NV12/NV21/NV16/NV61 frames, using
+	  either intra-field (bob) or motion-adaptive interpolation.
 
 	  To compile this driver as a module, choose M here: the module
 	  will be called rockchip-iep2.
