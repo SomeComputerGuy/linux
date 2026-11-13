@@ -487,6 +487,7 @@ const char * const *v4l2_ctrl_get_menu(u32 id)
 		"4:1:1",
 		"4:1:0",
 		"Gray",
+		"4:4:0",
 		NULL,
 	};
 	static const char * const dv_tx_mode[] = {
