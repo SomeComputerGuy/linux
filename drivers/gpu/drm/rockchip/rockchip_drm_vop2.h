@@ -377,7 +377,7 @@ struct vop2_video_port {
 	 */
 	unsigned int ovl_layers;
 
-	/** @irq_lock: protects @vblank_enabled and @post_buf_empty_masked */
+	/** @irq_lock: protects the vblank and POST_BUF_EMPTY flags */
 	spinlock_t irq_lock;
 	/** @vblank_enabled: the FS interrupt is enabled for vblank reporting */
 	bool vblank_enabled;
@@ -386,6 +386,14 @@ struct vop2_video_port {
 	 * frame start
 	 */
 	bool post_buf_empty_masked;
+	/** @post_buf_empty_enabled: POST_BUF_EMPTY is enabled */
+	bool post_buf_empty_enabled;
+
+	/**
+	 * @lut3d: buffer the 3D LUT is loaded from (AXI DMA), allocated on
+	 * first use, see vop2_crtc_set_lut3d()
+	 */
+	struct rockchip_gem_object *lut3d;
 };
 
 /**

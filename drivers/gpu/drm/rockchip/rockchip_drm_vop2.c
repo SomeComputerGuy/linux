@@ -867,6 +867,7 @@ static void vop2_crtc_enable_post_buf_empty_irq(struct vop2_video_port *vp)
 	spin_lock_irqsave(&vp->irq_lock, flags);
 	vop2_crtc_unmask_post_buf_empty(vp);
 	vop2_crtc_enable_irq(vp, VP_INT_POST_BUF_EMPTY);
+	vp->post_buf_empty_enabled = true;
 	spin_unlock_irqrestore(&vp->irq_lock, flags);
 }
 
@@ -875,6 +876,7 @@ static void vop2_crtc_disable_post_buf_empty_irq(struct vop2_video_port *vp)
 	unsigned long flags;
 
 	spin_lock_irqsave(&vp->irq_lock, flags);
+	vp->post_buf_empty_enabled = false;
 	vop2_crtc_disable_irq(vp, VP_INT_POST_BUF_EMPTY);
 	vop2_crtc_unmask_post_buf_empty(vp);
 	spin_unlock_irqrestore(&vp->irq_lock, flags);
@@ -883,17 +885,21 @@ static void vop2_crtc_disable_post_buf_empty_irq(struct vop2_video_port *vp)
 static void vop2_crtc_handle_post_buf_empty(struct vop2_video_port *vp)
 {
 	spin_lock(&vp->irq_lock);
-	vop2_crtc_disable_irq(vp, VP_INT_POST_BUF_EMPTY);
-	vp->post_buf_empty_masked = true;
-	/*
-	 * POST_BUF_EMPTY is unmasked again by the FS interrupt at the next
-	 * frame start, so FS must be enabled. With vblank reporting on it
-	 * is already, and a pending FS may carry a vblank event. Otherwise
-	 * enable it here, clearing the FS status of the current frame so
-	 * that FS fires at the next frame start only.
-	 */
-	if (!vp->vblank_enabled)
-		vop2_crtc_enable_irq(vp, VP_INT_FS_FIELD);
+	/* Not if the CRTC was disabled after the status was read */
+	if (vp->post_buf_empty_enabled) {
+		vop2_crtc_disable_irq(vp, VP_INT_POST_BUF_EMPTY);
+		vp->post_buf_empty_masked = true;
+		/*
+		 * POST_BUF_EMPTY is unmasked again by the FS interrupt at the
+		 * next frame start, so FS must be enabled. With vblank
+		 * reporting on it is already, and a pending FS may carry a
+		 * vblank event. Otherwise enable it here, clearing the FS
+		 * status of the current frame so that FS fires at the next
+		 * frame start only.
+		 */
+		if (!vp->vblank_enabled)
+			vop2_crtc_enable_irq(vp, VP_INT_FS_FIELD);
+	}
 	spin_unlock(&vp->irq_lock);
 }
 
