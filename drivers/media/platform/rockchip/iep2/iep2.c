@@ -273,14 +273,24 @@ static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 
 static void iep_fail_job(struct iep_ctx *ctx)
 {
-	struct vb2_v4l2_buffer *src, *dst;
+	unsigned int i, ndst = READ_ONCE(ctx->field_rate) ? 2 : 1;
+	struct vb2_v4l2_buffer *buf;
 
-	src = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
-	dst = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
-	if (src)
-		v4l2_m2m_buf_done(src, VB2_BUF_STATE_ERROR);
-	if (dst)
-		v4l2_m2m_buf_done(dst, VB2_BUF_STATE_ERROR);
+	if (ctx->prev) {
+		v4l2_m2m_buf_done(ctx->prev, VB2_BUF_STATE_DONE);
+		ctx->prev = NULL;
+	}
+
+	buf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
+	if (buf)
+		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
+
+	for (i = 0; i < ndst; i++) {
+		buf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
+		if (buf)
+			v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
+	}
+
 	v4l2_m2m_job_finish(ctx->iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
@@ -429,7 +439,8 @@ static irqreturn_t iep_irq(int irq, void *data)
 		goto out;
 	}
 
-	iep_write(iep, IEP2_INT_CLR, 0xffffffff);
+	/* Not all bits: a FRM_DONE after the read must stay pending */
+	iep_write(iep, IEP2_INT_CLR, status);
 	ret = IRQ_HANDLED;
 
 	if (status & IEP2_INT_VALID) {
@@ -1207,8 +1218,11 @@ static void iep_remove(struct platform_device *pdev)
 {
 	struct iep_dev *iep = platform_get_drvdata(pdev);
 
-	v4l2_m2m_suspend(iep->m2m_dev);
 	video_unregister_device(&iep->vfd);
+	/* Waits for ioctls in flight; keeps iep_release() off the running ctx */
+	mutex_lock(&iep->mutex);
+	v4l2_m2m_suspend(iep->m2m_dev);
+	mutex_unlock(&iep->mutex);
 	cancel_delayed_work_sync(&iep->watchdog_work);
 
 	/* Disabling runtime PM drops a pending autosuspend */
