@@ -1797,6 +1797,11 @@ static int hantro_register_devices(struct hantro_dev *vpu)
 		v4l2_info(&vpu->v4l2_dev, "using %u cores\n", vpu->num_cores);
 	}
 
+	/*
+	 * Rebinding the cores re-initialises the media device;
+	 * media_device_cleanup() leaves stale graph walk state behind.
+	 */
+	memset(&vpu->mdev, 0, sizeof(vpu->mdev));
 	vpu->mdev.dev = vpu->dev;
 	strscpy(vpu->mdev.model, DRIVER_NAME, sizeof(vpu->mdev.model));
 	media_device_init(&vpu->mdev);
