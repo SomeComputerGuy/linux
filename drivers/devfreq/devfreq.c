@@ -1172,7 +1172,7 @@ int devfreq_suspend_device(struct devfreq *devfreq)
 		ret = devfreq->governor->event_handler(devfreq,
 					DEVFREQ_GOV_SUSPEND, NULL);
 		if (ret)
-			return ret;
+			goto err;
 	}
 
 	if (devfreq->suspend_freq) {
@@ -1188,10 +1188,15 @@ int devfreq_suspend_device(struct devfreq *devfreq)
 		devfreq->resume_freq = resume_freq;
 		mutex_unlock(&devfreq->lock);
 		if (ret)
-			return ret;
+			goto err;
 	}
 
 	return 0;
+
+err:
+	/* Callers may abort their suspend without resuming: undo it */
+	devfreq_resume_device(devfreq);
+	return ret;
 }
 EXPORT_SYMBOL(devfreq_suspend_device);
 
@@ -1213,20 +1218,28 @@ int devfreq_resume_device(struct devfreq *devfreq)
 		return -EINVAL;
 
 	mutex_lock(&devfreq->lock);
-	if (--devfreq->suspend_count > 0) {
+	/* Count 0: a failed devfreq_suspend_device() already resumed */
+	if (!devfreq->suspend_count || --devfreq->suspend_count > 0) {
 		mutex_unlock(&devfreq->lock);
 		return 0;
 	}
 
-	if (devfreq->resume_freq) {
+	freq = devfreq->resume_freq;
+	if (!freq && devfreq->update_pending)
+		freq = devfreq->previous_freq;
+	if (freq) {
 		/* Limits may have changed while suspended */
 		devfreq_get_freq_range(devfreq, &min_freq, &max_freq);
-		freq = clamp(devfreq->resume_freq, min_freq, max_freq);
+		freq = clamp(freq, min_freq, max_freq);
 		flags = freq == max_freq ? DEVFREQ_FLAG_LEAST_UPPER_BOUND : 0;
 		ret = devfreq_set_target(devfreq, freq, flags);
 	}
-	/* Run the update deferred while suspended */
-	if (!ret && devfreq->update_pending && devfreq->governor) {
+	/*
+	 * Run the update deferred while suspended. Polling governors
+	 * re-evaluate after DEVFREQ_GOV_RESUME, on fresh load data.
+	 */
+	if (!ret && devfreq->update_pending && devfreq->governor &&
+	    !IS_SUPPORTED_ATTR(devfreq->governor->attrs, POLLING_INTERVAL)) {
 		err = devfreq_update_target(devfreq, 0);
 		if (err)
 			dev_err(&devfreq->dev,
