@@ -1526,13 +1526,20 @@ static int hantro_get_core_role(struct hantro_dev *vpu,
 			component_match_add_release(vpu->dev, match,
 						    component_release_of,
 						    component_compare_of, node);
-			(*num_cores)++;
-			continue;
+			if (!IS_ERR(*match)) {
+				(*num_cores)++;
+				continue;
+			}
+			/* The failed match didn't take the reference. */
+			of_node_put(node);
 		}
 
 		of_node_put(node);
 		break;
 	}
+
+	if (IS_ERR(*match))
+		return PTR_ERR(*match);
 
 	if (!found_main)
 		return -EINVAL;
@@ -1926,10 +1933,12 @@ static int hantro_master_bind(struct device *dev)
 static void hantro_master_unbind(struct device *dev)
 {
 	struct hantro_dev *vpu = dev_get_drvdata(dev);
+	unsigned int i;
 
 	/* Wait for running jobs and don't start new ones on unbound cores. */
 	v4l2_m2m_suspend(vpu->m2m_dev);
-	cancel_delayed_work_sync(&vpu->watchdog_work);
+	for (i = 0; i < vpu->num_cores; i++)
+		cancel_delayed_work_sync(&vpu->cores[i]->watchdog_work);
 
 	hantro_unregister_devices(vpu);
 	component_unbind_all(dev, vpu);
