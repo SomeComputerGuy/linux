@@ -1072,7 +1072,8 @@ static int hantro_ctrls_setup(struct hantro_dev *vpu,
 		 * Standard controls get their flags from the core. S_FMT on
 		 * OUTPUT resets the bit depth: set it again on every write.
 		 */
-		ctrl->flags |= controls[i].cfg.flags & V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
+		if (ctrl)
+			ctrl->flags |= controls[i].cfg.flags & V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
 	}
 	return v4l2_ctrl_handler_setup(&ctx->ctrl_handler);
 }

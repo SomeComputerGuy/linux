@@ -413,7 +413,8 @@ static int hantro_try_fmt(const struct hantro_ctx *ctx,
 	}
 
 	if (!coded && !ctx->is_encoder &&
-	    !hantro_check_depth_match(fmt, ctx->bit_depth)) {
+	    (!hantro_check_depth_match(fmt, ctx->bit_depth) ||
+	     (ctx->need_postproc && !fmt->postprocessed))) {
 		fmt = hantro_get_default_fmt(ctx, false, ctx->bit_depth, ctx->need_postproc);
 		if (!fmt)
 			return -EINVAL;
