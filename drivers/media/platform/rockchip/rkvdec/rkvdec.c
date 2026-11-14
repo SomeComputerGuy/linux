@@ -130,10 +130,6 @@ static u64 vdpu383_colmv_size(u32 fourcc, u32 width, u32 height)
 	return (u64)ALIGN(width, 64) * ALIGN(height, 16);
 }
 
-/* TEST (vp9diag DEV run only, not for adoption) */
-static bool vp9_test_bpl256;
-module_param(vp9_test_bpl256, bool, 0644);
-
 static int rkvdec_fill_decoded_pixfmt(struct rkvdec_ctx *ctx,
 				      struct v4l2_pix_format_mplane *pix_mp)
 {
@@ -976,6 +972,43 @@ static int rkvdec_try_output_fmt(struct file *file, void *priv,
 	return 0;
 }
 
+static bool rkvdec_ctx_idle(struct rkvdec_ctx *ctx)
+{
+	guard(spinlock_irqsave)(&ctx->dev->cores_lock);
+
+	return !ctx->num_jobs && !ctx->num_completers;
+}
+
+/*
+ * Have the jobs of @ctx that may read a CAPTURE buffer as a reference all
+ * finished? The references of a job are looked up when it starts, so a job
+ * that is ready to run counts as well.
+ */
+static bool rkvdec_ctx_refs_released(struct rkvdec_ctx *ctx)
+{
+	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
+	bool no_new_job;
+
+	/* First: a job may start until no new one can. */
+	no_new_job = !vb2_is_streaming(v4l2_m2m_get_src_vq(m2m_ctx)) ||
+		     !vb2_is_streaming(v4l2_m2m_get_dst_vq(m2m_ctx)) ||
+		     !v4l2_m2m_num_src_bufs_ready(m2m_ctx) ||
+		     !v4l2_m2m_num_dst_bufs_ready(m2m_ctx);
+
+	return no_new_job && rkvdec_ctx_idle(ctx);
+}
+
+/*
+ * Waits until no job of @ctx runs or can start: jobs read the formats and
+ * look their references up when they start. The wait holds the device-wide
+ * vdev_lock.
+ */
+static int rkvdec_ctx_wait_refs_released(struct rkvdec_ctx *ctx)
+{
+	return wait_event_interruptible(ctx->jobs_wq,
+					rkvdec_ctx_refs_released(ctx));
+}
+
 static int rkvdec_s_capture_fmt(struct file *file, void *priv,
 				struct v4l2_format *f)
 {
@@ -988,15 +1021,22 @@ static int rkvdec_s_capture_fmt(struct file *file, void *priv,
 		return ret;
 
 	/*
-	 * Change not allowed while streaming: device_run() reads the format.
-	 * Buffers allocated with another format keep their layout: they can be
-	 * removed with VIDIOC_REMOVE_BUFS, and one too small for the new format
-	 * isn't decoded into.
+	 * Change not allowed while streaming, except for a new frame size
+	 * when the codec supports it. Buffers allocated with another format
+	 * keep their layout: they can be removed with VIDIOC_REMOVE_BUFS, and
+	 * one too small for the new format isn't decoded into.
 	 */
 	vq = v4l2_m2m_get_vq(ctx->fh.m2m_ctx,
 			     V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
-	if (vb2_is_streaming(vq))
-		return -EBUSY;
+	if (vb2_is_streaming(vq)) {
+		if (!(ctx->coded_fmt_desc->flags & RKVDEC_FMT_FLAG_RES_CHANGE) ||
+		    f->fmt.pix_mp.pixelformat != ctx->decoded_fmt.fmt.pix_mp.pixelformat)
+			return -EBUSY;
+
+		ret = rkvdec_ctx_wait_refs_released(ctx);
+		if (ret)
+			return ret;
+	}
 
 	ctx->decoded_fmt = *f;
 	rkvdec_update_colmv_offset(ctx);
@@ -1028,20 +1068,26 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 		return -EBUSY;
 
 	/*
-	 * A format change on the OUTPUT queue resets the CAPTURE format: not
-	 * allowed while CAPTURE streams, nor while OUTPUT streams unless the
-	 * codec supports a new frame size in a running stream. CAPTURE buffers
-	 * that are only allocated keep their layout (see rkvdec_s_capture_fmt()).
+	 * A format change on the OUTPUT queue resets the CAPTURE format:
+	 * not allowed while streaming, unless the codec supports a new frame
+	 * size in a running stream. CAPTURE buffers that are only allocated
+	 * keep their layout (see rkvdec_s_capture_fmt()).
 	 */
-	if (vb2_is_streaming(peer_vq))
-		return -EBUSY;
-	res_change = vb2_is_streaming(vq);
-	if (res_change && !(ctx->coded_fmt_desc->flags & RKVDEC_FMT_FLAG_RES_CHANGE))
+	res_change = vb2_is_streaming(vq) || vb2_is_streaming(peer_vq);
+	if (res_change &&
+	    (!(ctx->coded_fmt_desc->flags & RKVDEC_FMT_FLAG_RES_CHANGE) ||
+	     f->fmt.pix_mp.pixelformat != ctx->coded_fmt.fmt.pix_mp.pixelformat))
 		return -EBUSY;
 
 	ret = rkvdec_try_output_fmt(file, priv, f);
 	if (ret)
 		return ret;
+
+	if (res_change) {
+		ret = rkvdec_ctx_wait_refs_released(ctx);
+		if (ret)
+			return ret;
+	}
 
 	desc = rkvdec_find_coded_fmt_desc(ctx, f->fmt.pix_mp.pixelformat);
 	if (!desc)
@@ -1142,32 +1188,6 @@ static int rkvdec_enum_capture_fmt(struct file *file, void *priv,
 	return 0;
 }
 
-static bool rkvdec_ctx_idle(struct rkvdec_ctx *ctx)
-{
-	guard(spinlock_irqsave)(&ctx->dev->cores_lock);
-
-	return !ctx->num_jobs && !ctx->num_completers;
-}
-
-/*
- * Have the jobs of @ctx that may read a CAPTURE buffer as a reference all
- * finished? The references of a job are looked up when it starts, so a job
- * that is ready to run counts as well.
- */
-static bool rkvdec_ctx_refs_released(struct rkvdec_ctx *ctx)
-{
-	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
-	bool no_new_job;
-
-	/* First: a job may start until no new one can. */
-	no_new_job = !vb2_is_streaming(v4l2_m2m_get_src_vq(m2m_ctx)) ||
-		     !vb2_is_streaming(v4l2_m2m_get_dst_vq(m2m_ctx)) ||
-		     !v4l2_m2m_num_src_bufs_ready(m2m_ctx) ||
-		     !v4l2_m2m_num_dst_bufs_ready(m2m_ctx);
-
-	return no_new_job && rkvdec_ctx_idle(ctx);
-}
-
 /*
  * A dequeued CAPTURE buffer may still hold the reference frame of a frame
  * being decoded: the stateless decoder interface lets userspace drop the
@@ -1175,8 +1195,7 @@ static bool rkvdec_ctx_refs_released(struct rkvdec_ctx *ctx)
  * which FFmpeg and GStreamer do with VIDIOC_REMOVE_BUFS for the buffers of
  * an earlier frame size. Freeing such a buffer while the hardware reads it
  * makes it fetch unmapped (or reused) memory: IOMMU page faults and a wrong
- * frame. Wait for the jobs that may read it first. The wait holds the
- * device-wide vdev_lock.
+ * frame. Wait for the jobs that may read it first.
  */
 static int rkvdec_remove_bufs(struct file *file, void *priv,
 			      struct v4l2_remove_buffers *remove)
@@ -1185,8 +1204,7 @@ static int rkvdec_remove_bufs(struct file *file, void *priv,
 	int ret;
 
 	if (V4L2_TYPE_IS_CAPTURE(remove->type) && remove->count) {
-		ret = wait_event_interruptible(ctx->jobs_wq,
-					       rkvdec_ctx_refs_released(ctx));
+		ret = rkvdec_ctx_wait_refs_released(ctx);
 		if (ret)
 			return ret;
 	}
