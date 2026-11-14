@@ -677,8 +677,11 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 
 		/* if powering down, idle request to NIU first */
 		ret = rockchip_pmu_set_idle_request(pd, true);
-		if (ret < 0)
+		if (ret < 0) {
+			/* The domain stays on: let its bus serve accesses again. */
+			rockchip_pmu_set_idle_request(pd, false);
 			goto out;
+		}
 	}
 
 	ret = rockchip_do_pmu_set_power_domain(pd, power_on);
