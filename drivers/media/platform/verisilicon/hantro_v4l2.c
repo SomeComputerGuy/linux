@@ -143,9 +143,9 @@ static int
 hantro_set_reference_frames_format(struct hantro_ctx *ctx)
 {
 	const struct hantro_fmt *fmt;
-	int dst_bit_depth = hantro_get_format_depth(ctx->vpu_dst_fmt->fourcc);
 
-	fmt = hantro_get_default_fmt(ctx, false, dst_bit_depth, HANTRO_AUTO_POSTPROC);
+	/* References use the stream depth, even when CAPTURE is post-processed */
+	fmt = hantro_get_default_fmt(ctx, false, ctx->bit_depth, HANTRO_AUTO_POSTPROC);
 	if (!fmt)
 		return -EINVAL;
 
