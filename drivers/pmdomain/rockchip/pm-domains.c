@@ -756,6 +756,47 @@ static int rockchip_pd_power_off(struct generic_pm_domain *domain)
 	return ret;
 }
 
+/**
+ * rockchip_pmu_idle_request() - Stop or restart the bus of a device's domain
+ * @dev: device in a power domain that is on
+ * @idle: true to stop the bus once its transfers are done, false to restart it
+ *
+ * Lets a driver reset a device of the domain without a transfer in flight.
+ *
+ * Return: 0 on success, a negative error code otherwise.
+ */
+int rockchip_pmu_idle_request(struct device *dev, bool idle)
+{
+	struct rockchip_pm_domain *pd;
+	struct generic_pm_domain *genpd;
+	int ret;
+
+	if (IS_ERR_OR_NULL(dev->pm_domain))
+		return -EINVAL;
+
+	genpd = pd_to_genpd(dev->pm_domain);
+	if (genpd->power_on != rockchip_pd_power_on)
+		return -EINVAL;
+
+	pd = to_rockchip_pd(genpd);
+	guard(mutex)(&pd->pmu->mutex);
+
+	ret = clk_bulk_enable(pd->num_clks, pd->clks);
+	if (ret)
+		return ret;
+
+	rockchip_pmu_ungate_clk(pd, true);
+	ret = rockchip_pmu_set_idle_request(pd, idle);
+	if (ret && idle)
+		rockchip_pmu_set_idle_request(pd, false);
+	rockchip_pmu_ungate_clk(pd, false);
+
+	clk_bulk_disable(pd->num_clks, pd->clks);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(rockchip_pmu_idle_request);
+
 static int rockchip_pd_attach_dev(struct generic_pm_domain *genpd,
 				  struct device *dev)
 {
