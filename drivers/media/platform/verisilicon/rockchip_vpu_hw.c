@@ -9,6 +9,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/iopoll.h>
+#include <soc/rockchip/pm_domains.h>
 
 #include "hantro.h"
 #include "hantro_jpeg.h"
@@ -850,9 +851,30 @@ static irqreturn_t rk3588_vpu981_irq(int irq, void *dev_id)
 	vdpu_write(vpu, 0, AV1_REG_INTERRUPT);
 	vdpu_write(vpu, AV1_REG_CONFIG_DEC_CLK_GATE_E, AV1_REG_CONFIG);
 
-	hantro_irq_done(vpu, state);
+	/* The core can still be on the bus after an error: reset it first. */
+	if (state == VB2_BUF_STATE_DONE)
+		hantro_irq_done(vpu, state);
+	else
+		hantro_irq_reset(vpu);
 
 	return IRQ_HANDLED;
+}
+
+static int rk3588_vpu981_hw_init(struct hantro_dev *vpu)
+{
+	struct reset_control *rstc;
+	int i;
+
+	/* AXI and APB resets: items 0 and 2, 1 and 3 are their bus interfaces */
+	for (i = 0; i < ARRAY_SIZE(vpu->core_resets); i++) {
+		rstc = __devm_reset_control_get(vpu->dev, NULL, 2 * i,
+						RESET_CONTROL_OPTIONAL_EXCLUSIVE_RELEASED);
+		if (IS_ERR(rstc))
+			return PTR_ERR(rstc);
+		vpu->core_resets[i].rstc = rstc;
+	}
+
+	return 0;
 }
 
 static int rk3036_vpu_hw_init(struct hantro_dev *vpu)
@@ -986,6 +1008,47 @@ static void rockchip_vpu2_enc_reset(struct hantro_ctx *ctx)
 	 * or the interrupt stays disabled and all later jobs time out.
 	 */
 	vepu_write(vpu, 0, VEPU_REG_INTERRUPT);
+}
+
+/*
+ * As the vendor driver: stop the bus first and leave the bus interfaces out
+ * of the reset. A reset during a transfer, or of them, hangs the bus.
+ */
+static void rockchip_vpu981_av1_dec_reset(struct hantro_ctx *ctx)
+{
+	struct hantro_dev *vpu = ctx->core;
+	struct reset_control_bulk_data *rst = vpu->core_resets;
+	int n = ARRAY_SIZE(vpu->core_resets);
+	int ret;
+
+	if (!rst[0].rstc || hantro_test_no_hw_reset)
+		return;
+
+	ret = rockchip_pmu_idle_request(vpu->dev, true);
+	if (ret) {
+		dev_err(vpu->dev, "Failed to stop the bus (%d), refusing further jobs\n", ret);
+		vpu->iommu_lost = true;
+		return;
+	}
+
+	ret = reset_control_bulk_acquire(n, rst);
+	if (!ret) {
+		ret = reset_control_bulk_assert(n, rst);
+		udelay(5);
+		ret = reset_control_bulk_deassert(n, rst) ?: ret;
+		reset_control_bulk_release(n, rst);
+	}
+	if (ret)
+		dev_err(vpu->dev, "Failed to reset the core: %d\n", ret);
+
+	ret = rockchip_pmu_idle_request(vpu->dev, false);
+	if (ret) {
+		dev_err(vpu->dev, "Failed to restart the bus (%d), refusing further jobs\n", ret);
+		vpu->iommu_lost = true;
+		return;
+	}
+
+	hantro_iommu_restore(vpu);
 }
 
 /*
@@ -1170,6 +1233,7 @@ static const struct hantro_codec_ops rk3588_vpu981_codec_ops[] = {
 		.init = rockchip_vpu981_av1_dec_init,
 		.exit = rockchip_vpu981_av1_dec_exit,
 		.done = rockchip_vpu981_av1_dec_done,
+		.reset = rockchip_vpu981_av1_dec_reset,
 	},
 };
 /*
@@ -1444,6 +1508,7 @@ const struct hantro_variant rk3588_vpu981_variant = {
 	.postproc_ops = &rockchip_vpu981_postproc_ops,
 	.codec = HANTRO_AV1_DECODER,
 	.codec_ops = rk3588_vpu981_codec_ops,
+	.init = rk3588_vpu981_hw_init,
 	.irqs = rk3588_vpu981_irqs,
 	.num_irqs = ARRAY_SIZE(rk3588_vpu981_irqs),
 	.clk_names = rk3588_vpu981_vpu_clk_names,
