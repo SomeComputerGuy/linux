@@ -220,6 +220,8 @@ enum hantro_core_role {
  *			dev_ macros.
  * @clocks:		Array of clock handles.
  * @resets:		Array of reset handles.
+ * @core_resets:	Resets of the core without its bus interfaces, if
+ *			they differ from @resets.
  * @reg_bases:		Mapped addresses of VPU registers.
  * @enc_base:		Mapped address of VPU encoder register for convenience.
  * @dec_base:		Mapped address of VPU decoder register for convenience.
@@ -244,7 +246,9 @@ enum hantro_core_role {
  *			encoder is not exposed.
  * @empty_domain:	Empty IOMMU domain, used to reinitialize the IOMMU after
  *			a reset of the core. NULL if not needed.
- * @iommu_lost:		The IOMMU couldn't be reinitialized, no job can run.
+ * @iommu_lost:		The IOMMU couldn't be reinitialized, or the bus of the
+ *			core hangs: no job can run.
+ * @error_reset:	The watchdog was queued by hantro_irq_reset().
  * @avsd_base:		Mapped address of the AVS+ decoder registers, NULL if
  *			the device has no AVS+ decoder.
  * @avsd_id:		Identification register of the AVS+ decoder, 0 until
@@ -260,6 +264,7 @@ struct hantro_dev {
 	struct device *dev;
 	struct clk_bulk_data *clocks;
 	struct reset_control *resets;
+	struct reset_control_bulk_data core_resets[2];
 	void __iomem **reg_bases;
 	void __iomem *enc_base;
 	void __iomem *dec_base;
@@ -279,6 +284,7 @@ struct hantro_dev {
 	bool no_encoder;
 	struct iommu_domain *empty_domain;
 	bool iommu_lost;
+	bool error_reset;
 	void __iomem *avsd_base;
 	u32 avsd_id;
 };
