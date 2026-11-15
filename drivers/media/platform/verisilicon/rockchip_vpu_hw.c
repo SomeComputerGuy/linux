@@ -184,7 +184,6 @@ static const struct hantro_fmt rk3066_vpu_dec_fmts[] = {
 		},
 	},
 	{
-		/* 4:0:0 H.264: the decoder writes no chroma plane */
 		.fourcc = V4L2_PIX_FMT_GREY,
 		.codec_mode = HANTRO_MODE_NONE,
 		.monochrome = true,
@@ -252,7 +251,6 @@ static const struct hantro_fmt rk3288_vpu_dec_fmts[] = {
 		},
 	},
 	{
-		/* 4:0:0 H.264: the decoder writes no chroma plane */
 		.fourcc = V4L2_PIX_FMT_GREY,
 		.codec_mode = HANTRO_MODE_NONE,
 		.monochrome = true,
@@ -320,7 +318,6 @@ static const struct hantro_fmt rockchip_vdpu2_dec_fmts[] = {
 		},
 	},
 	{
-		/* 4:0:0 H.264: the decoder writes no chroma plane */
 		.fourcc = V4L2_PIX_FMT_GREY,
 		.codec_mode = HANTRO_MODE_NONE,
 		.monochrome = true,
@@ -458,7 +455,6 @@ static const struct hantro_fmt rk3588_vpu121_avsd_dec_fmts[] = {
 		},
 	},
 	{
-		/* 4:0:0 H.264: the decoder writes no chroma plane */
 		.fourcc = V4L2_PIX_FMT_GREY,
 		.codec_mode = HANTRO_MODE_NONE,
 		.monochrome = true,

@@ -109,10 +109,7 @@ hantro_check_depth_match(const struct hantro_fmt *fmt, int bit_depth)
 	return fmt_depth == bit_depth;
 }
 
-/*
- * A decoded (CAPTURE) format of a decoder suits the stream if its bit depth
- * does and it is a 4:0:0 format exactly when the stream is 4:0:0.
- */
+/* Decoded formats also have to match the stream's 4:0:0 state */
 static bool
 hantro_check_fmt_match(const struct hantro_ctx *ctx,
 		       const struct hantro_fmt *fmt, int bit_depth)

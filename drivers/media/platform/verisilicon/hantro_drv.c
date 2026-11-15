@@ -547,12 +547,21 @@ static int hantro_h264_s_ctrl(struct v4l2_ctrl *ctrl)
 
 	switch (ctrl->id) {
 	case V4L2_CID_STATELESS_H264_SPS:
-		/* A 4:0:0 picture has no chroma plane, see hantro_fmt.monochrome */
 		monochrome = ctrl->p_new.p_h264_sps->chroma_format_idc == 0;
 		if (ctx->monochrome == monochrome)
 			return 0;
 
 		ctx->monochrome = monochrome;
+		/* Variants without a 4:0:0 format keep their formats */
+		if (!hantro_get_default_fmt(ctx, false, ctx->bit_depth,
+					    HANTRO_AUTO_POSTPROC)) {
+			ctx->monochrome = false;
+			return 0;
+		}
+		if (vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))) {
+			ctx->monochrome = !monochrome;
+			return -EBUSY;
+		}
 		ret = hantro_reset_raw_fmt(ctx, ctx->bit_depth, HANTRO_AUTO_POSTPROC);
 		if (ret)
 			ctx->monochrome = !monochrome;
