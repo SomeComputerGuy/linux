@@ -850,7 +850,11 @@ static irqreturn_t rk3588_vpu981_irq(int irq, void *dev_id)
 	vdpu_write(vpu, 0, AV1_REG_INTERRUPT);
 	vdpu_write(vpu, AV1_REG_CONFIG_DEC_CLK_GATE_E, AV1_REG_CONFIG);
 
-	hantro_irq_done(vpu, state);
+	/* The core can still be on the bus after an error: reset it first. */
+	if (state == VB2_BUF_STATE_DONE)
+		hantro_irq_done(vpu, state);
+	else
+		hantro_irq_reset(vpu);
 
 	return IRQ_HANDLED;
 }
@@ -910,13 +914,13 @@ static void rk3066_vpu_dec_reset(struct hantro_ctx *ctx)
 }
 
 /*
- * Stopping the encoder through its registers isn't enough when it is stuck
+ * Stopping a core through its registers isn't enough when it is stuck
  * on the bus, for instance after a translation fault in its IOMMU: it keeps
  * AXI transactions outstanding and never becomes idle, which also prevents
  * the IOMMU from stalling. Pulse the reset lines of the core, if the device
  * tree describes them, to return it to its idle state.
  */
-static void rockchip_vpu_enc_hw_reset(struct hantro_dev *vpu)
+static void rockchip_vpu_hw_reset(struct hantro_dev *vpu)
 {
 	int ret;
 
@@ -955,7 +959,7 @@ static void rockchip_vpu1_enc_reset(struct hantro_ctx *ctx)
 	vepu_write(vpu, H1_REG_INTERRUPT_DIS_BIT, H1_REG_INTERRUPT);
 	vepu_write(vpu, 0, H1_REG_ENC_CTRL);
 	vepu_write(vpu, 0, H1_REG_AXI_CTRL);
-	rockchip_vpu_enc_hw_reset(vpu);
+	rockchip_vpu_hw_reset(vpu);
 	/*
 	 * The encoder runs don't write the interrupt register, only the
 	 * interrupt handler clears it after each frame. Clear it here too,
@@ -979,13 +983,18 @@ static void rockchip_vpu2_enc_reset(struct hantro_ctx *ctx)
 	vepu_write(vpu, VEPU_REG_INTERRUPT_DIS_BIT, VEPU_REG_INTERRUPT);
 	vepu_write(vpu, 0, VEPU_REG_ENCODE_START);
 	vepu_write(vpu, 0, VEPU_REG_AXI_CTRL);
-	rockchip_vpu_enc_hw_reset(vpu);
+	rockchip_vpu_hw_reset(vpu);
 	/*
 	 * The encoder runs don't write the interrupt register, only the
 	 * interrupt handler clears it after each frame. Clear it here too,
 	 * or the interrupt stays disabled and all later jobs time out.
 	 */
 	vepu_write(vpu, 0, VEPU_REG_INTERRUPT);
+}
+
+static void rockchip_vpu981_av1_dec_reset(struct hantro_ctx *ctx)
+{
+	rockchip_vpu_hw_reset(ctx->core);
 }
 
 /*
@@ -1170,6 +1179,7 @@ static const struct hantro_codec_ops rk3588_vpu981_codec_ops[] = {
 		.init = rockchip_vpu981_av1_dec_init,
 		.exit = rockchip_vpu981_av1_dec_exit,
 		.done = rockchip_vpu981_av1_dec_done,
+		.reset = rockchip_vpu981_av1_dec_reset,
 	},
 };
 /*

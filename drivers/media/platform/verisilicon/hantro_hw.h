@@ -476,7 +476,7 @@ struct hantro_postproc_ops {
  *		completes the request controls, releases the clocks and the
  *		runtime PM reference, and finishes the job with an error.
  * @done:	Read back processing results and additional data from hardware.
- * @reset:	Reset the hardware in case of a timeout.
+ * @reset:	Reset the hardware in case of a timeout or hantro_irq_reset().
  */
 struct hantro_codec_ops {
 	int (*init)(struct hantro_ctx *ctx);
@@ -533,6 +533,7 @@ void hantro_irq_done(struct hantro_dev *vpu,
 		     enum vb2_buffer_state result);
 void hantro_start_prepare_run(struct hantro_ctx *ctx);
 void hantro_end_prepare_run(struct hantro_ctx *ctx);
+void hantro_irq_reset(struct hantro_dev *vpu);
 
 irqreturn_t hantro_g1_irq(int irq, void *dev_id);
 void hantro_g1_reset(struct hantro_ctx *ctx);

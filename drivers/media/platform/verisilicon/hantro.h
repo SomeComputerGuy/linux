@@ -245,6 +245,7 @@ enum hantro_core_role {
  * @empty_domain:	Empty IOMMU domain, used to reinitialize the IOMMU after
  *			a reset of the core. NULL if not needed.
  * @iommu_lost:		The IOMMU couldn't be reinitialized, no job can run.
+ * @error_reset:	The watchdog was queued by hantro_irq_reset().
  * @avsd_base:		Mapped address of the AVS+ decoder registers, NULL if
  *			the device has no AVS+ decoder.
  * @avsd_id:		Identification register of the AVS+ decoder, 0 until
@@ -279,6 +280,7 @@ struct hantro_dev {
 	bool no_encoder;
 	struct iommu_domain *empty_domain;
 	bool iommu_lost;
+	bool error_reset;
 	void __iomem *avsd_base;
 	u32 avsd_id;
 };
