@@ -765,10 +765,10 @@ static unsigned int rbsp_update(struct v4l2_hevc_enc *enc)
 	return update;
 }
 
+/* Kept small: ref_step() has three arrays of these on the stack */
 struct ref_entry {
-	unsigned int rps_index;
-	unsigned int dpb_index;
 	s32 delta;
+	u8 dpb_index;
 	bool used;
 };
 
@@ -918,7 +918,6 @@ static int ref_step(struct v4l2_hevc_enc *enc)
 		entry = &ref->dpb[index];
 		ref->rps_dpb[i] = index;
 
-		e.rps_index = i;
 		e.dpb_index = index;
 		e.used = used;
 		e.delta = entry->pic_order_cnt_val - poc;
