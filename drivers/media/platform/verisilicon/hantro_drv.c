@@ -230,10 +230,24 @@ void hantro_watchdog(struct work_struct *work)
 			   struct hantro_dev, watchdog_work);
 	ctx = vpu->curr_ctx;
 	if (ctx) {
-		vpu_err("frame processing timed out!\n");
+		if (!vpu->error_reset)
+			vpu_err("frame processing timed out!\n");
+		vpu->error_reset = false;
 		if (ctx->codec_ops->reset)
 			ctx->codec_ops->reset(ctx);
 		hantro_job_finish(vpu, ctx, VB2_BUF_STATE_ERROR);
+	}
+}
+
+/*
+ * Called by the interrupt handler instead of hantro_irq_done() for a failed
+ * job whose core must be reset first: the watchdog resets it and ends the job.
+ */
+void hantro_irq_reset(struct hantro_dev *vpu)
+{
+	if (cancel_delayed_work(&vpu->watchdog_work)) {
+		vpu->error_reset = true;
+		schedule_delayed_work(&vpu->watchdog_work, 0);
 	}
 }
 
