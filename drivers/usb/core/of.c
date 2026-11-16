@@ -152,12 +152,8 @@ static bool usb_of_is_connector(const struct device_node *np)
 	       of_device_is_compatible(np, "usb-c-connector");
 }
 
-/*
- * Return the device node owning the far end of @con's endpoint on @con_port,
- * and in @port1 the number of the port that endpoint belongs to.
- */
 static struct device_node *usb_of_connector_remote(struct device_node *con,
-						   u32 con_port, u32 *port1)
+						   u32 con_port, u32 *port)
 {
 	struct device_node *ep, *remote;
 	struct of_endpoint endpoint;
@@ -175,7 +171,7 @@ static struct device_node *usb_of_connector_remote(struct device_node *con,
 		of_node_put(remote);
 		return NULL;
 	}
-	*port1 = endpoint.port;
+	*port = endpoint.port;
 
 	ep = remote;
 	remote = of_graph_get_port_parent(ep);
@@ -186,34 +182,25 @@ static struct device_node *usb_of_connector_remote(struct device_node *con,
 
 /**
  * usb_of_get_connector_peer() - find a port's peer through its connector
- * @hub: hub to which the port @port1 belongs
- * @port1: one-based index of the port
+ * @hub: hub to which the port belongs
+ * @port: graph port of the port
  * @superspeed: whether @hub is a SuperSpeed hub
- * @peer_port1: returns the one-based index of the peer port
+ * @peer_port: returns the graph port of the peer
  *
- * A USB connector carries its USB 2.0 data lines on graph port 0 and its
- * SuperSpeed lanes on graph port 1. Usually both reach the same hub or host
- * controller, whose USB 2.0 and SuperSpeed ports are paired by default. Some
- * SoCs instead route the two halves of a connector to different host
- * controllers, for example a SuperSpeed-only xHCI paired with an EHCI. In that
- * case the two ports can only be paired through the connector.
- *
- * Return: the device node of the hub or host controller providing the peer
- * port, with its refcount incremented, if @port1 is the @superspeed half of a
- * connector whose other half leads to a different node. NULL otherwise.
+ * Return: the node with the peer port, with a reference, if the other half
+ * of @port's connector leads to a different node. NULL otherwise.
  */
-struct device_node *usb_of_get_connector_peer(struct usb_device *hub,
-					      int port1, bool superspeed,
-					      u32 *peer_port1)
+struct device_node *usb_of_get_connector_peer(struct usb_device *hub, u32 port,
+					      bool superspeed, u32 *peer_port)
 {
 	struct device_node *np = hub->dev.of_node;
 	struct device_node *ep, *con, *remote, *peer = NULL;
-	u32 remote_port1;
+	u32 remote_port;
 
 	if (!np || !of_graph_is_present(np))
 		return NULL;
 
-	ep = of_graph_get_endpoint_by_regs(np, port1, -1);
+	ep = of_graph_get_endpoint_by_regs(np, port, -1);
 	if (!ep)
 		return NULL;
 
@@ -225,17 +212,16 @@ struct device_node *usb_of_get_connector_peer(struct usb_device *hub,
 	if (!usb_of_is_connector(con) || !of_device_is_available(con))
 		goto out;
 
-	/* The connector's half for our speed must lead back to this port */
-	remote = usb_of_connector_remote(con, superspeed ? 1 : 0, &remote_port1);
+	remote = usb_of_connector_remote(con, superspeed ? 1 : 0, &remote_port);
 	if (!remote)
 		goto out;
 	of_node_put(remote);
-	if (remote != np || remote_port1 != port1)
+	if (remote != np || remote_port != port)
 		goto out;
 
-	/* Peers on the same node are paired without the connector's help */
-	peer = usb_of_connector_remote(con, superspeed ? 0 : 1, peer_port1);
-	if (peer && (peer == np || !*peer_port1 ||
+	/* Same-node peers are paired by port number */
+	peer = usb_of_connector_remote(con, superspeed ? 0 : 1, peer_port);
+	if (peer && (peer == np || !*peer_port ||
 		     !of_device_is_available(peer))) {
 		of_node_put(peer);
 		peer = NULL;
