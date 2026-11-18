@@ -173,7 +173,6 @@ static int rockchip_vpu981_av1_dec_frame_ref(struct hantro_ctx *ctx,
 		for (j = 0; j < V4L2_AV1_TOTAL_REFS_PER_FRAME; j++)
 			av1_dec->frame_refs[i].order_hints[j] = frame->order_hints[j];
 		av1_dec->frame_refs[i].used = true;
-		av1_dec->current_frame_index = i;
 
 		return i;
 	}
@@ -181,20 +180,28 @@ static int rockchip_vpu981_av1_dec_frame_ref(struct hantro_ctx *ctx,
 	return AV1_INVALID_IDX;
 }
 
-/*
- * The CAPTURE buffer of a reference, found by its timestamp: the buffer that was
- * decoded into can be gone (VIDIOC_REMOVE_BUFS). Falls back to the current one.
- */
-static struct vb2_buffer *rockchip_vpu981_av1_dec_ref_buf(struct hantro_ctx *ctx, int idx)
+/* NULL if the CAPTURE buffer of frame_refs[idx] is gone or holds another frame */
+static struct hantro_decoded_buffer *
+rockchip_vpu981_av1_dec_ref_buf(struct hantro_ctx *ctx, int idx)
 {
 	struct hantro_av1_dec_hw_ctx *av1_dec = &ctx->av1_dec;
 	struct vb2_queue *q = v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx);
-	struct vb2_buffer *buf = NULL;
+	struct hantro_decoded_buffer *buf;
+	struct vb2_buffer *vb;
 
-	if (idx >= 0 && av1_dec->frame_refs[idx].used)
-		buf = vb2_find_buffer(q, av1_dec->frame_refs[idx].timestamp);
+	if (idx < 0)
+		return NULL;
 
-	return buf ?: &hantro_get_dst_buf(ctx)->vb2_buf;
+	vb = vb2_find_buffer(q, av1_dec->frame_refs[idx].timestamp);
+	if (!vb)
+		return NULL;
+
+	buf = vb2_to_hantro_decoded_buf(vb);
+	if (buf->av1.width != av1_dec->frame_refs[idx].width ||
+	    buf->av1.height != av1_dec->frame_refs[idx].height)
+		return NULL;
+
+	return buf;
 }
 
 static void rockchip_vpu981_av1_dec_frame_unref(struct hantro_ctx *ctx, int idx)
@@ -820,14 +827,14 @@ static void rockchip_vpu981_av1_dec_set_frame_sign_bias(struct hantro_ctx *ctx)
 }
 
 static bool
-rockchip_vpu981_av1_dec_set_ref(struct hantro_ctx *ctx, int ref, int idx,
+rockchip_vpu981_av1_dec_set_ref(struct hantro_ctx *ctx, int ref,
+				struct hantro_decoded_buffer *dst,
 				int width, int height)
 {
 	struct hantro_av1_dec_hw_ctx *av1_dec = &ctx->av1_dec;
 	struct hantro_av1_dec_ctrls *ctrls = &av1_dec->ctrls;
 	const struct v4l2_ctrl_av1_frame *frame = ctrls->frame;
 	struct hantro_dev *vpu = ctx->dev;
-	struct hantro_decoded_buffer *dst;
 	dma_addr_t luma_addr, chroma_addr, mv_addr = 0;
 	int cur_width = frame->frame_width_minus_1 + 1;
 	int cur_height = frame->frame_height_minus_1 + 1;
@@ -883,7 +890,6 @@ rockchip_vpu981_av1_dec_set_ref(struct hantro_ctx *ctx, int ref, int idx,
 		pr_warn("AV1 invalid reference frame index\n");
 	}
 
-	dst = vb2_to_hantro_decoded_buf(rockchip_vpu981_av1_dec_ref_buf(ctx, idx));
 	luma_addr = hantro_get_dec_buf_addr(ctx, &dst->base.vb.vb2_buf);
 	chroma_addr = luma_addr + dst->av1.chroma_offset;
 	mv_addr = luma_addr + dst->av1.mv_offset;
@@ -942,18 +948,16 @@ static void rockchip_vpu981_av1_dec_set_segmentation(struct hantro_ctx *ctx)
 	if (!!(seg->flags & V4L2_AV1_SEGMENTATION_FLAG_ENABLED) &&
 	    frame->primary_ref_frame < V4L2_AV1_REFS_PER_FRAME) {
 		int idx = rockchip_vpu981_get_frame_index(ctx, frame->primary_ref_frame);
+		struct hantro_decoded_buffer *ref = rockchip_vpu981_av1_dec_ref_buf(ctx, idx);
 		int mi_cols = DIV_ROUND_UP(frame->frame_width_minus_1 + 1, 8);
 		int mi_rows = DIV_ROUND_UP(frame->frame_height_minus_1 + 1, 8);
 
-		/* The map of a reference of another size is not used (AV1 spec 7.20) */
-		if (idx >= 0 && av1_dec->frame_refs[idx].mi_cols == mi_cols &&
+		if (ref && av1_dec->frame_refs[idx].mi_cols == mi_cols &&
 		    av1_dec->frame_refs[idx].mi_rows == mi_rows) {
 			dma_addr_t luma_addr, mv_addr = 0;
-			struct hantro_decoded_buffer *seg;
 
-			seg = vb2_to_hantro_decoded_buf(rockchip_vpu981_av1_dec_ref_buf(ctx, idx));
-			luma_addr = hantro_get_dec_buf_addr(ctx, &seg->base.vb.vb2_buf);
-			mv_addr = luma_addr + seg->av1.mv_offset;
+			luma_addr = hantro_get_dec_buf_addr(ctx, &ref->base.vb.vb2_buf);
+			mv_addr = luma_addr + ref->av1.mv_offset;
 
 			hantro_write_addr(vpu, AV1_SEGMENTATION, mv_addr);
 			hantro_reg_write(vpu, &av1_use_temporal3_mvs, 1);
@@ -2040,19 +2044,24 @@ static void rockchip_vpu981_av1_dec_set_reference_frames(struct hantro_ctx *ctx)
 
 	for (i = V4L2_AV1_REF_LAST_FRAME; i < V4L2_AV1_TOTAL_REFS_PER_FRAME; i++) {
 		u32 ref = i - 1;
-		int idx = AV1_INVALID_IDX;
+		struct hantro_decoded_buffer *buf = NULL;
 		int width = frame->frame_width_minus_1 + 1;
 		int height = frame->frame_height_minus_1 + 1;
 
-		if (!allow_intrabc)
-			idx = rockchip_vpu981_get_frame_index(ctx, ref);
-		if (idx >= 0) {
-			width = av1_dec->frame_refs[idx].width;
-			height = av1_dec->frame_refs[idx].height;
+		if (!allow_intrabc) {
+			int idx = rockchip_vpu981_get_frame_index(ctx, ref);
+
+			buf = rockchip_vpu981_av1_dec_ref_buf(ctx, idx);
+		}
+		if (buf) {
+			width = buf->av1.width;
+			height = buf->av1.height;
+		} else {
+			buf = vb2_to_hantro_decoded_buf(&hantro_get_dst_buf(ctx)->vb2_buf);
 		}
 
 		scale_enable |=
-		    rockchip_vpu981_av1_dec_set_ref(ctx, ref, idx, width,
+		    rockchip_vpu981_av1_dec_set_ref(ctx, ref, buf, width,
 						    height);
 
 		rockchip_vpu981_av1_dec_set_sign_bias(ctx, ref,
@@ -2239,6 +2248,7 @@ rockchip_vpu981_av1_dec_set_input_buffer(struct hantro_ctx *ctx,
 static void
 rockchip_vpu981_av1_dec_set_output_buffer(struct hantro_ctx *ctx)
 {
+	const struct v4l2_ctrl_av1_frame *frame = ctx->av1_dec.ctrls.frame;
 	struct hantro_dev *vpu = ctx->dev;
 	struct hantro_decoded_buffer *dst;
 	dma_addr_t luma_addr, chroma_addr, mv_addr = 0;
@@ -2252,6 +2262,8 @@ rockchip_vpu981_av1_dec_set_output_buffer(struct hantro_ctx *ctx)
 
 	dst->av1.chroma_offset = cr_offset;
 	dst->av1.mv_offset = mv_offset;
+	dst->av1.width = frame->frame_width_minus_1 + 1;
+	dst->av1.height = frame->frame_height_minus_1 + 1;
 
 	hantro_write_addr(vpu, AV1_TILE_OUT_LU, luma_addr);
 	hantro_write_addr(vpu, AV1_TILE_OUT_CH, chroma_addr);
@@ -2277,6 +2289,8 @@ int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 	rockchip_vpu981_av1_dec_clean_refs(ctx);
 	rockchip_vpu981_av1_dec_frame_ref(ctx, vb2_src->vb2_buf.timestamp);
 
+	/* Fallback references use this buffer: set it up first. */
+	rockchip_vpu981_av1_dec_set_output_buffer(ctx);
 	rockchip_vpu981_av1_dec_set_parameters(ctx);
 	rockchip_vpu981_av1_dec_set_global_model(ctx);
 	rockchip_vpu981_av1_dec_set_tile_info(ctx);
@@ -2312,7 +2326,6 @@ int rockchip_vpu981_av1_dec_run(struct hantro_ctx *ctx)
 	hantro_reg_write(vpu, &av1_timeout_cycles, 0xfffffff);
 	hantro_reg_write(vpu, &av1_timeout_override_e, 1);
 
-	rockchip_vpu981_av1_dec_set_output_buffer(ctx);
 	rockchip_vpu981_av1_dec_set_input_buffer(ctx, vb2_src);
 
 	hantro_end_prepare_run(ctx);
