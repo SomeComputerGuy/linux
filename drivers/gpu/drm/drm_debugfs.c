@@ -565,10 +565,6 @@ static ssize_t edid_write(struct file *file, const char __user *ubuf,
 	char *buf;
 	int ret;
 
-	/* An EDID has at most 256 blocks */
-	if (len > 256 * EDID_LENGTH)
-		return -EINVAL;
-
 	buf = memdup_user_nul(ubuf, len);
 	if (IS_ERR(buf))
 		return PTR_ERR(buf);
