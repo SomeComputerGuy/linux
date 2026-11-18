@@ -63,6 +63,7 @@ struct iep_dev {
 	int num_clks;
 	struct reset_control *rstc;
 	struct iommu_domain *empty_domain;
+	bool iommu_lost;
 
 	void *roi_cpu;
 	dma_addr_t roi_dma;

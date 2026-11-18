@@ -103,13 +103,19 @@ static enum v4l2_field iep_buf_field(struct iep_ctx *ctx,
 	return field;
 }
 
-static void iep_iommu_restore(struct iep_dev *iep)
+static int iep_iommu_restore(struct iep_dev *iep)
 {
+	int ret;
+
+	if (!iep->empty_domain)
+		return 0;
+
 	/* A reset leaves the IOMMU in bypass; reattaching reprograms it */
-	if (iep->empty_domain) {
-		iommu_attach_device(iep->empty_domain, iep->dev);
+	ret = iommu_attach_device(iep->empty_domain, iep->dev);
+	if (!ret)
 		iommu_detach_device(iep->empty_domain, iep->dev);
-	}
+
+	return ret;
 }
 
 static void iep_reset(struct iep_dev *iep)
@@ -117,9 +123,10 @@ static void iep_reset(struct iep_dev *iep)
 	u32 status;
 	int ret;
 
-	iep_write(iep, IEP2_CONFIG0, IEP2_ACLK_SRESET_P);
+	/* Protected: wait for bus transfers, or the IOMMU can hang */
+	iep_write(iep, IEP2_CONFIG0, IEP2_ACLK_SRESET_P | IEP2_RST_PROTECT_EN);
 	ret = readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
-					 status & IEP2_ARST_FINISH_DONE, 0, 5);
+					 status & IEP2_ARST_FINISH_DONE, 0, 100);
 	if (ret) {
 		dev_warn(iep->dev, "soft reset timeout, using CRU reset\n");
 		if (iep->rstc) {
@@ -129,7 +136,10 @@ static void iep_reset(struct iep_dev *iep)
 		}
 	}
 
-	iep_iommu_restore(iep);
+	ret = iep_iommu_restore(iep);
+	if (ret)
+		dev_err(iep->dev, "IOMMU restore failed: %d\n", ret);
+	iep->iommu_lost = ret;
 }
 
 static void iep_set_src(struct iep_dev *iep, u32 y_reg, u32 uv_reg, u32 v_reg,
@@ -321,6 +331,15 @@ static void iep_device_run(void *priv)
 	ret = pm_runtime_resume_and_get(iep->dev);
 	if (ret < 0) {
 		dev_err(iep->dev, "failed to resume: %d\n", ret);
+		iep_fail_job(ctx);
+		return;
+	}
+
+	/* No DMA while the IOMMU may be in bypass */
+	if (iep->iommu_lost)
+		iep_reset(iep);
+	if (iep->iommu_lost) {
+		pm_runtime_put_autosuspend(iep->dev);
 		iep_fail_job(ctx);
 		return;
 	}
