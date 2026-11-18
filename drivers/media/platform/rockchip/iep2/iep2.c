@@ -392,12 +392,12 @@ static void iep_device_run(void *priv)
 	iep->busy = true;
 	iep->irq_status = 0;
 	iep->foreign_irqs = 0;
-	spin_unlock_irqrestore(&iep->irq_lock, flags);
-
+	WRITE_ONCE(test_job_start, jiffies);
 	schedule_delayed_work(&iep->watchdog_work,
-			      msecs_to_jiffies(IEP_WATCHDOG_MS));
-
+			      msecs_to_jiffies(READ_ONCE(test_watchdog_ms) ?:
+					       IEP_WATCHDOG_MS));
 	writel(IEP2_FRM_EN, iep->regs + IEP2_FRM_START);
+	spin_unlock_irqrestore(&iep->irq_lock, flags);
 }
 
 static int iep_job_ready(void *priv)
