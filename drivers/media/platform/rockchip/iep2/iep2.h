@@ -69,6 +69,7 @@ struct iep_dev {
 	dma_addr_t roi_dma;
 
 	struct delayed_work watchdog_work;
+	int irq;
 	/* protects busy and irq_status */
 	spinlock_t irq_lock;
 	bool busy;
