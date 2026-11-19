@@ -1163,6 +1163,12 @@ int devfreq_suspend_device(struct devfreq *devfreq)
 		return -EINVAL;
 
 	mutex_lock(&devfreq->lock);
+	/* A failed resume left the count raised: this suspend takes it over */
+	if (devfreq->resume_failed) {
+		devfreq->resume_failed = false;
+		mutex_unlock(&devfreq->lock);
+		return 0;
+	}
 	count = ++devfreq->suspend_count;
 	mutex_unlock(&devfreq->lock);
 	if (count > 1)
@@ -1177,12 +1183,7 @@ int devfreq_suspend_device(struct devfreq *devfreq)
 
 	if (devfreq->suspend_freq) {
 		mutex_lock(&devfreq->lock);
-		/*
-		 * devfreq_set_target() records the frequency it sets as the
-		 * one to resume at. Keep the frequency from before suspend
-		 * instead, so that the device does not resume at its suspend
-		 * frequency.
-		 */
+		/* devfreq_set_target() overwrites resume_freq; keep the pre-suspend one */
 		resume_freq = devfreq->previous_freq;
 		ret = devfreq_set_target(devfreq, devfreq->suspend_freq, 0);
 		devfreq->resume_freq = resume_freq;
@@ -1201,7 +1202,8 @@ EXPORT_SYMBOL(devfreq_suspend_device);
  *
  * This function is intended to be called by the pm callbacks
  * (e.g., runtime_resume, resume) of the device driver that
- * holds the devfreq. On error, devfreq stays suspended.
+ * holds the devfreq. If the frequency cannot be set, devfreq stays
+ * suspended.
  */
 int devfreq_resume_device(struct devfreq *devfreq)
 {
@@ -1213,7 +1215,8 @@ int devfreq_resume_device(struct devfreq *devfreq)
 		return -EINVAL;
 
 	mutex_lock(&devfreq->lock);
-	if (--devfreq->suspend_count > 0) {
+	/* Count 0: no suspend to resume from */
+	if (devfreq->suspend_count <= 0 || --devfreq->suspend_count > 0) {
 		mutex_unlock(&devfreq->lock);
 		return 0;
 	}
@@ -1243,10 +1246,12 @@ int devfreq_resume_device(struct devfreq *devfreq)
 	if (ret) {
 		/* The caller may keep the device powered down */
 		devfreq->suspend_count++;
+		devfreq->resume_failed = true;
 		mutex_unlock(&devfreq->lock);
 		return ret;
 	}
 	devfreq->update_pending = false;
+	devfreq->resume_failed = false;
 	mutex_unlock(&devfreq->lock);
 
 	if (devfreq->governor)

@@ -170,6 +170,7 @@ struct devfreq_stats {
  *		 @lock. While it is positive, frequency updates are deferred
  *		 until resume, except the passive governor's parent updates.
  * @update_pending:	 a frequency update was deferred while suspended.
+ * @resume_failed:	 devfreq_resume_device() failed and left @suspend_count raised.
  * @stats:	Statistics of devfreq device behavior
  * @transition_notifier_list: list head of DEVFREQ_TRANSITION_NOTIFIER notifier
  * @cdev:	Cooling device pointer if the devfreq has cooling property
@@ -214,6 +215,7 @@ struct devfreq {
 	unsigned long resume_freq;
 	int suspend_count;
 	bool update_pending;
+	bool resume_failed;
 
 	/* information for device frequency transitions */
 	struct devfreq_stats stats;
