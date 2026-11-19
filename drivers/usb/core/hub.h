@@ -122,7 +122,7 @@ struct usb_port {
 	unsigned int is_superspeed:1;
 	unsigned int usb3_lpm_u1_permit:1;
 	unsigned int usb3_lpm_u2_permit:1;
-	bool connector_peer;
+	unsigned int connector_peer:1;
 };
 
 #define to_usb_port(_dev) \
