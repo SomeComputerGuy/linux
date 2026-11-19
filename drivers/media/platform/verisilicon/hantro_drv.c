@@ -572,7 +572,7 @@ static int hantro_h264_s_ctrl(struct v4l2_ctrl *ctrl)
 			ctx->monochrome = false;
 			return 0;
 		}
-		if (vb2_is_busy(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))) {
+		if (vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))) {
 			ctx->monochrome = !monochrome;
 			return -EBUSY;
 		}
