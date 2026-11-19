@@ -193,8 +193,10 @@ int drm_gem_fb_init_with_funcs(struct drm_device *dev,
 
 			ret = drm_gem_afbc_min_size(dev, info, mode_cmd,
 						    &afbc_fb);
-			if (ret)
+			if (ret) {
+				drm_gem_object_put(objs[i]);
 				goto err_gem_object_put;
+			}
 			min_size = afbc_fb.afbc_size;
 		} else {
 			min_size = (height - 1) * mode_cmd->pitches[i]
