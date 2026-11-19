@@ -683,18 +683,41 @@ static int match_connector_peer(struct usb_device *peer_hdev, void *p)
 	return 1;
 }
 
+/* Set before device_register(): sysfs stores write the same word */
+static struct usb_port *find_connector_peer(struct usb_hub *hub, int port1)
+{
+	struct usb_port *port_dev = hub->ports[port1 - 1];
+	struct usb_device *hdev = hub->hdev;
+	struct usb_connector_peer cp;
+	bool found;
+
+	cp.np = usb_of_get_connector_peer(hdev, usb_port_graph_id(hdev, port1),
+					  port_dev->is_superspeed, &cp.port);
+	if (!cp.np)
+		return NULL;
+
+	cp.port_dev = port_dev;
+	cp.peer = NULL;
+	found = usb_for_each_dev(&cp, match_connector_peer);
+	of_node_put(cp.np);
+	/* Without the peer hub yet, wait for it */
+	if (cp.peer || !found)
+		port_dev->connector_peer = 1;
+	return cp.peer;
+}
+
 /*
  * Find the peer port either via explicit platform firmware "location"
  * data, a DT connector, the peer hcd for root hubs, or the upstream peer
  * relationship for all other hubs.
  */
-static void find_and_link_peer(struct usb_hub *hub, int port1)
+static void find_and_link_peer(struct usb_hub *hub, int port1,
+			       struct usb_port *con_peer)
 {
 	struct usb_port *port_dev = hub->ports[port1 - 1], *peer;
 	struct usb_device *hdev = hub->hdev;
 	struct usb_device *peer_hdev;
 	struct usb_hub *peer_hub;
-	struct usb_connector_peer cp;
 
 	/*
 	 * If location data is available then we can only peer this port
@@ -708,22 +731,10 @@ static void find_and_link_peer(struct usb_hub *hub, int port1)
 		return;
 	}
 
-	cp.np = usb_of_get_connector_peer(hdev, usb_port_graph_id(hdev, port1),
-					  port_dev->is_superspeed, &cp.port);
-	if (cp.np) {
-		bool found;
-
-		cp.port_dev = port_dev;
-		cp.peer = NULL;
-		found = usb_for_each_dev(&cp, match_connector_peer);
-		of_node_put(cp.np);
-		if (cp.peer)
-			link_peers_report(port_dev, cp.peer);
-		/* Without the peer hub yet, wait for it */
-		if (cp.peer || !found) {
-			port_dev->connector_peer = true;
-			return;
-		}
+	if (port_dev->connector_peer) {
+		if (con_peer)
+			link_peers_report(port_dev, con_peer);
+		return;
 	}
 
 	if (!hdev->parent) {
@@ -809,6 +820,7 @@ int usb_hub_create_port_device(struct usb_hub *hub, int port1)
 {
 	struct usb_port *port_dev;
 	struct usb_device *hdev = hub->hdev;
+	struct usb_port *con_peer;
 	u32 graph_id;
 	int retval;
 
@@ -824,9 +836,11 @@ int usb_hub_create_port_device(struct usb_hub *hub, int port1)
 
 	graph_id = usb_port_graph_id(hdev, port1);
 	port_dev->connect_type = usb_of_get_connect_type(hdev, graph_id);
-	/* dwc3 graphs give the SuperSpeed port port@1 */
+	/* dwc3: port@1 is the SuperSpeed port, child reg 1 the USB 2.0 one */
 	if (port_dev->connect_type == USB_PORT_NOT_USED && graph_id != port1)
-		port_dev->connect_type = usb_of_get_connect_type(hdev, port1);
+		port_dev->connect_type = usb_of_port_is_hotplug(hdev, port1) ?
+					 USB_PORT_CONNECT_TYPE_HOT_PLUG :
+					 usb_of_get_connect_type(hdev, port1);
 	hub->ports[port1 - 1] = port_dev;
 	port_dev->portnum = port1;
 	set_bit(port1, hub->power_bits);
@@ -838,6 +852,7 @@ int usb_hub_create_port_device(struct usb_hub *hub, int port1)
 		port_dev->dev.groups = port_dev_usb3_group;
 	} else
 		port_dev->dev.groups = port_dev_group;
+	con_peer = find_connector_peer(hub, port1);
 	port_dev->dev.type = &usb_port_device_type;
 	port_dev->dev.driver = &usb_port_driver;
 	dev_set_name(&port_dev->dev, "%s-port%d", dev_name(&hub->hdev->dev),
@@ -869,7 +884,7 @@ int usb_hub_create_port_device(struct usb_hub *hub, int port1)
 		goto err_put_kn;
 	}
 
-	find_and_link_peer(hub, port1);
+	find_and_link_peer(hub, port1, con_peer);
 
 	/*
 	 * Enable runtime pm and hold a refernce that hub_configure()
