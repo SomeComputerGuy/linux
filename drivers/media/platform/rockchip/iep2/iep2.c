@@ -17,6 +17,8 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
+#include <soc/rockchip/pm_domains.h>
+
 #include <media/v4l2-common.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
@@ -121,25 +123,30 @@ static int iep_iommu_restore(struct iep_dev *iep)
 static void iep_reset(struct iep_dev *iep)
 {
 	u32 status;
-	int ret;
+	int ret = 0;
 
-	/* The core too: after a bus-only reset it keeps the IOMMU busy */
-	iep_write(iep, IEP2_CONFIG0, IEP2_CCLK_SRESET_P | IEP2_ACLK_SRESET_P |
-		  IEP2_RST_PROTECT_EN);
-	ret = readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
-					 status & IEP2_ARST_FINISH_DONE, 0, 100);
-	if (ret)
-		dev_warn(iep->dev, "soft reset timeout, using CRU reset\n");
-	/* Also when the last soft reset left the IOMMU unusable */
-	if ((ret || iep->iommu_lost) && iep->rstc) {
+	/*
+	 * A reset during a transfer leaves the IOMMU waiting for it: stop the
+	 * bus first. Without that, the soft reset at least stops the DMA.
+	 */
+	if (iep->rstc && !rockchip_pmu_idle_request(iep->dev, true)) {
 		reset_control_assert(iep->rstc);
 		udelay(5);
 		reset_control_deassert(iep->rstc);
+		ret = rockchip_pmu_idle_request(iep->dev, false);
+	} else {
+		iep_write(iep, IEP2_CONFIG0, IEP2_CCLK_SRESET_P |
+			  IEP2_ACLK_SRESET_P | IEP2_RST_PROTECT_EN);
+		if (readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
+					       status & IEP2_ARST_FINISH_DONE,
+					       0, 100))
+			dev_warn(iep->dev, "soft reset timeout\n");
 	}
 
-	ret = iep_iommu_restore(iep);
+	if (!ret)
+		ret = iep_iommu_restore(iep);
 	if (ret)
-		dev_err(iep->dev, "IOMMU restore failed: %d\n", ret);
+		dev_err(iep->dev, "reset failed: %d\n", ret);
 	iep->iommu_lost = ret;
 }
 
