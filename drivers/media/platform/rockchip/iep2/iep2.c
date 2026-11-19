@@ -125,6 +125,9 @@ static void iep_reset(struct iep_dev *iep)
 	u32 status;
 	int ret = 0;
 
+	/* The shared IRQ handlers must not touch the idle or reset bus */
+	disable_hardirq(iep->irq);
+
 	/*
 	 * A reset during a transfer leaves the IOMMU waiting for it: stop the
 	 * bus first. Without that, the soft reset at least stops the DMA.
@@ -145,6 +148,7 @@ static void iep_reset(struct iep_dev *iep)
 
 	if (!ret)
 		ret = iep_iommu_restore(iep);
+	enable_irq(iep->irq);
 	if (ret)
 		dev_err(iep->dev, "reset failed: %d\n", ret);
 	iep->iommu_lost = ret;
@@ -1195,6 +1199,7 @@ static int iep_probe(struct platform_device *pdev)
 	irq = platform_get_irq(pdev, 0);
 	if (irq < 0)
 		return irq;
+	iep->irq = irq;
 
 	ret = devm_request_threaded_irq(dev, irq, iep_irq, iep_irq_thread,
 					IRQF_SHARED, dev_name(dev), iep);
