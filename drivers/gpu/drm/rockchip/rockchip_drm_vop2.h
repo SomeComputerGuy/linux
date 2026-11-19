@@ -376,12 +376,6 @@ struct vop2_video_port {
 	 * OVL_PORT_SEL, protected by &vop2.ovl_lock
 	 */
 	unsigned int ovl_layers;
-
-	/**
-	 * @lut3d: buffer the 3D LUT is loaded from (AXI DMA), allocated on
-	 * first use, see vop2_crtc_set_lut3d()
-	 */
-	struct rockchip_gem_object *lut3d;
 };
 
 /**
@@ -573,6 +567,8 @@ enum dst_factor_mode {
 #define RK3588_GRF_SOC_CON1			0x0304
 #define RK3588_GRF_VOP_CON2			0x08
 #define RK3588_GRF_VO1_CON0			0x00
+#define RK3588_HDMI_VSYNC_INVERT		BIT(0)
+#define RK3588_HDMI_HSYNC_INVERT		BIT(1)
 
 /* System registers definition */
 #define RK3568_REG_CFG_DONE			0x000
