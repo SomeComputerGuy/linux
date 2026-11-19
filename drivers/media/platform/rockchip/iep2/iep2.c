@@ -123,17 +123,18 @@ static void iep_reset(struct iep_dev *iep)
 	u32 status;
 	int ret;
 
-	/* Protected: wait for bus transfers, or the IOMMU can hang */
-	iep_write(iep, IEP2_CONFIG0, IEP2_ACLK_SRESET_P | IEP2_RST_PROTECT_EN);
+	/* The core too: after a bus-only reset it keeps the IOMMU busy */
+	iep_write(iep, IEP2_CONFIG0, IEP2_CCLK_SRESET_P | IEP2_ACLK_SRESET_P |
+		  IEP2_RST_PROTECT_EN);
 	ret = readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
 					 status & IEP2_ARST_FINISH_DONE, 0, 100);
-	if (ret) {
+	if (ret)
 		dev_warn(iep->dev, "soft reset timeout, using CRU reset\n");
-		if (iep->rstc) {
-			reset_control_assert(iep->rstc);
-			udelay(5);
-			reset_control_deassert(iep->rstc);
-		}
+	/* Also when the last soft reset left the IOMMU unusable */
+	if ((ret || iep->iommu_lost) && iep->rstc) {
+		reset_control_assert(iep->rstc);
+		udelay(5);
+		reset_control_deassert(iep->rstc);
 	}
 
 	ret = iep_iommu_restore(iep);
