@@ -31,7 +31,7 @@ struct syscon {
 	struct regmap *regmap;
 	struct reset_control *reset;
 	struct list_head list;
-	spinlock_t lock;		/* regmap lock */
+	spinlock_t lock;
 	unsigned long lock_flags;
 	struct lock_class_key lock_key;
 };
