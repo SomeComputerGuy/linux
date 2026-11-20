@@ -1705,6 +1705,11 @@ static ssize_t dw_dp_aux_xfer(struct dw_dp *dp, struct drm_dp_aux_msg *msg)
 
 	status = wait_for_completion_timeout(&dp->complete, timeout);
 	if (!status) {
+		/* The reply may be in, with the IRQ thread not run yet */
+		synchronize_irq(dp->irq);
+		status = completion_done(&dp->complete);
+	}
+	if (!status) {
 		dev_err(dp->dev, "timeout waiting for AUX reply\n");
 		regmap_update_bits(dp->regmap, DW_DP_SOFT_RESET_CTRL,
 				   AUX_RESET, FIELD_PREP(AUX_RESET, 1));
