@@ -17,8 +17,6 @@
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
-#include <soc/rockchip/pm_domains.h>
-
 #include <media/v4l2-common.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
@@ -123,31 +121,26 @@ static int iep_iommu_restore(struct iep_dev *iep)
 static void iep_reset(struct iep_dev *iep)
 {
 	u32 status;
-	int ret = 0;
+	int ret;
 
-	/* The shared IRQ handlers must not touch the idle or reset bus */
+	/* The shared IRQ handlers must not touch the block in reset */
 	disable_hardirq(iep->irq);
 
-	/*
-	 * A reset during a transfer leaves the IOMMU waiting for it: stop the
-	 * bus first. Without that, the soft reset at least stops the DMA.
-	 */
-	if (iep->rstc && !rockchip_pmu_idle_request(iep->dev, true)) {
+	/* The core too: after a bus-only reset it keeps the IOMMU busy */
+	iep_write(iep, IEP2_CONFIG0, IEP2_CCLK_SRESET_P | IEP2_ACLK_SRESET_P |
+		  IEP2_RST_PROTECT_EN);
+	ret = readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
+					 status & IEP2_ARST_FINISH_DONE, 0, 100);
+	if (ret)
+		dev_warn(iep->dev, "soft reset timeout, using CRU reset\n");
+	/* Also when the last reset left the IOMMU unusable */
+	if ((ret || iep->iommu_lost) && iep->rstc) {
 		reset_control_assert(iep->rstc);
 		udelay(5);
 		reset_control_deassert(iep->rstc);
-		ret = rockchip_pmu_idle_request(iep->dev, false);
-	} else {
-		iep_write(iep, IEP2_CONFIG0, IEP2_CCLK_SRESET_P |
-			  IEP2_ACLK_SRESET_P | IEP2_RST_PROTECT_EN);
-		if (readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
-					       status & IEP2_ARST_FINISH_DONE,
-					       0, 100))
-			dev_warn(iep->dev, "soft reset timeout\n");
 	}
 
-	if (!ret)
-		ret = iep_iommu_restore(iep);
+	ret = iep_iommu_restore(iep);
 	enable_irq(iep->irq);
 	if (ret)
 		dev_err(iep->dev, "reset failed: %d\n", ret);
@@ -269,13 +262,7 @@ static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 	struct vb2_v4l2_buffer *src = ctx->job_src;
 	unsigned int i;
 
-	for (i = 0; i < ctx->job_ndst; i++) {
-		v4l2_m2m_buf_done(ctx->job_dst[i], state);
-		ctx->job_dst[i] = NULL;
-	}
-	ctx->job_ndst = 0;
-	ctx->job_src = NULL;
-
+	/* OUTPUT before CAPTURE, as v4l2_m2m_buf_done_and_job_finish() */
 	if (ctx->prev) {
 		v4l2_m2m_buf_done(ctx->prev, VB2_BUF_STATE_DONE);
 		ctx->prev = NULL;
@@ -288,6 +275,13 @@ static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 			v4l2_m2m_buf_done(src, state);
 	}
 	ctx->job_keep_src = false;
+	ctx->job_src = NULL;
+
+	for (i = 0; i < ctx->job_ndst; i++) {
+		v4l2_m2m_buf_done(ctx->job_dst[i], state);
+		ctx->job_dst[i] = NULL;
+	}
+	ctx->job_ndst = 0;
 
 	pm_runtime_put_autosuspend(iep->dev);
 	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
