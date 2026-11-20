@@ -256,6 +256,15 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 		  IEP2_INT_BUS_ERROR | IEP2_INT_TIMEOUT);
 }
 
+static void iep_pm_put(struct iep_dev *iep)
+{
+	/* Only a PD_VDPU power cycle restores a lost IOMMU: don't wait */
+	if (iep->iommu_lost)
+		pm_runtime_put_sync_suspend(iep->dev);
+	else
+		pm_runtime_put_autosuspend(iep->dev);
+}
+
 static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 {
 	struct iep_dev *iep = ctx->iep;
@@ -283,7 +292,7 @@ static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 	}
 	ctx->job_ndst = 0;
 
-	pm_runtime_put_autosuspend(iep->dev);
+	iep_pm_put(iep);
 	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
@@ -345,7 +354,7 @@ static void iep_device_run(void *priv)
 	if (iep->iommu_lost)
 		iep_reset(iep);
 	if (iep->iommu_lost) {
-		pm_runtime_put_autosuspend(iep->dev);
+		iep_pm_put(iep);
 		iep_fail_job(ctx);
 		return;
 	}
@@ -409,6 +418,8 @@ static void iep_device_run(void *priv)
 		"mode %u order %u src %pad prv %pad dst %pad %pad\n", mode, bff,
 		&src_addr, &prv_addr, &dst_top, &dst_bot);
 
+	/* Left over from a reset or an aborted job */
+	iep_write(iep, IEP2_INT_CLR, 0xffffffff);
 	iep_hw_config(ctx, mode,
 		      bff ? IEP2_DIL_FIELD_ORDER_BT : IEP2_DIL_FIELD_ORDER_TB,
 		      prv_addr, src_addr, src_addr, dst_top, dst_bot);
@@ -464,14 +475,17 @@ static irqreturn_t iep_irq(int irq, void *data)
 		goto out;
 	}
 
-	/* Not all bits: a FRM_DONE after the read must stay pending */
-	iep_write(iep, IEP2_INT_CLR, status);
-	ret = IRQ_HANDLED;
-
 	if (status & IEP2_INT_VALID) {
+		/* Nothing may assert the shared line once busy is false */
+		iep_write(iep, IEP2_INT_EN, 0);
+		iep_write(iep, IEP2_INT_CLR, 0xffffffff);
 		iep->busy = false;
 		iep->irq_status = status;
 		ret = IRQ_WAKE_THREAD;
+	} else {
+		/* Not all bits: a FRM_DONE after the read must stay pending */
+		iep_write(iep, IEP2_INT_CLR, status);
+		ret = IRQ_HANDLED;
 	}
 out:
 	spin_unlock(&iep->irq_lock);
@@ -1268,7 +1282,9 @@ static int iep_suspend(struct device *dev)
 	struct iep_dev *iep = dev_get_drvdata(dev);
 	int ret;
 
+	mutex_lock(&iep->mutex);
 	v4l2_m2m_suspend(iep->m2m_dev);
+	mutex_unlock(&iep->mutex);
 
 	ret = pm_runtime_force_suspend(dev);
 	if (ret)
