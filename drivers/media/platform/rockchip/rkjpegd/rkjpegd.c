@@ -654,6 +654,7 @@ static void rkjpegd_buf_done(struct rkjpegd_ctx *ctx,
 {
 	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
 	struct vb2_v4l2_buffer *src, *dst;
+	bool last;
 
 	src = v4l2_m2m_src_buf_remove(m2m_ctx);
 	dst = v4l2_m2m_dst_buf_remove(m2m_ctx);
@@ -664,14 +665,18 @@ static void rkjpegd_buf_done(struct rkjpegd_ctx *ctx,
 	dst->field = V4L2_FIELD_NONE;
 	vb2_set_plane_payload(&dst->vb2_buf, 0, payload);
 
-	if (v4l2_m2m_is_last_draining_src_buf(m2m_ctx, src)) {
+	last = v4l2_m2m_is_last_draining_src_buf(m2m_ctx, src);
+	if (last) {
 		dst->flags |= V4L2_BUF_FLAG_LAST;
-		rkjpegd_queue_eos(ctx);
 		v4l2_m2m_mark_stopped(m2m_ctx);
 	}
 
 	v4l2_m2m_buf_done(src, state);
 	v4l2_m2m_buf_done(dst, state);
+
+	/* EOS only once the last frame can be dequeued */
+	if (last)
+		rkjpegd_queue_eos(ctx);
 }
 
 static void rkjpegd_job_done(struct rkjpegd_dev *jpegd,
