@@ -124,6 +124,10 @@ struct v4l2_h264_enc {
 	struct v4l2_h264_enc_ref ref;
 	struct v4l2_h264_enc_rbsp rbsp;
 	unsigned int rbsp_update;
+	unsigned int rbsp_pending;
+
+	bool idr_pending;
+	u16 idr_pic_id;
 
 	unsigned int flags;
 };
