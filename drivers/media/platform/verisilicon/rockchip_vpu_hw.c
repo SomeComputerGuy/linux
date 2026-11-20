@@ -774,12 +774,14 @@ static irqreturn_t rockchip_vpu2_vdpu_irq(int irq, void *dev_id)
 {
 	struct hantro_dev *vpu = dev_id;
 	enum vb2_buffer_state state;
-	u32 status;
+	u32 status, en;
 
 	status = vdpu_read(vpu, VDPU_REG_INTERRUPT);
 	if (!(status & VDPU_REG_INTERRUPT_DEC_IRQ))
 		return IRQ_NONE;
 
+	/* Read DEC_E with the status, before the clear, as G2 does. */
+	en = vdpu_read(vpu, VDPU_REG_EN_FLAGS);
 	vdpu_write(vpu, 0, VDPU_REG_INTERRUPT);
 
 	state = (status & VDPU_REG_INTERRUPT_DEC_RDY_INT) ?
@@ -794,7 +796,7 @@ static irqreturn_t rockchip_vpu2_vdpu_irq(int irq, void *dev_id)
 			dev_warn_ratelimited(vpu->dev, "frame decode timed out.\n");
 
 		/* Still enabled: a later interrupt or the watchdog ends the job. */
-		if (vdpu_read(vpu, VDPU_REG_EN_FLAGS) & VDPU_REG_INTERRUPT_DEC_E) {
+		if (en & VDPU_REG_INTERRUPT_DEC_E) {
 			test_vdpu2_running++;
 			dev_info(vpu->dev, "TEST vdpu2 still enabled after status 0x%08x\n", status);
 			return IRQ_HANDLED;
