@@ -143,7 +143,7 @@ static void iep_reset(struct iep_dev *iep)
 	ret = iep_iommu_restore(iep);
 	enable_irq(iep->irq);
 	if (ret)
-		dev_err(iep->dev, "reset failed: %d\n", ret);
+		dev_err_ratelimited(iep->dev, "reset failed: %d\n", ret);
 	iep->iommu_lost = ret;
 }
 
@@ -258,7 +258,7 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 
 static void iep_pm_put(struct iep_dev *iep)
 {
-	/* Only a PD_VDPU power cycle restores a lost IOMMU: don't wait */
+	/* A power cycle of the domain restores a lost IOMMU: don't wait */
 	if (iep->iommu_lost)
 		pm_runtime_put_sync_suspend(iep->dev);
 	else
