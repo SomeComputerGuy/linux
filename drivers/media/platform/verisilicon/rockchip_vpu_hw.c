@@ -793,8 +793,10 @@ static irqreturn_t rockchip_vpu2_vdpu_irq(int irq, void *dev_id)
 		if (status & VDPU_REG_INTERRUPT_DEC_TIMEOUT)
 			dev_warn_ratelimited(vpu->dev, "frame decode timed out.\n");
 
-		/* Still decoding: the hardware timeout stops it if stuck. */
-		if (vdpu_read(vpu, VDPU_REG_EN_FLAGS) & VDPU_REG_INTERRUPT_DEC_E)
+		/* Still enabled: a later interrupt or the watchdog ends the job. */
+		if (vdpu_read(vpu, VDPU_REG_EN_FLAGS) & VDPU_REG_INTERRUPT_DEC_E) {
+			test_vdpu2_running++;
+			dev_info(vpu->dev, "TEST vdpu2 still enabled after status 0x%08x\n", status);
 			return IRQ_HANDLED;
 	}
 
