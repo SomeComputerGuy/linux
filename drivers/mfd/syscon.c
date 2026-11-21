@@ -37,7 +37,7 @@ struct syscon {
 };
 
 static void syscon_lock(void *arg)
-__acquires(&syscon->lock)
+__acquires(&((struct syscon *)arg)->lock)
 {
 	struct syscon *syscon = arg;
 	unsigned long flags;
@@ -47,7 +47,7 @@ __acquires(&syscon->lock)
 }
 
 static void syscon_unlock(void *arg)
-__releases(&syscon->lock)
+__releases(&((struct syscon *)arg)->lock)
 {
 	struct syscon *syscon = arg;
 
