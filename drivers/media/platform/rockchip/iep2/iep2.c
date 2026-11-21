@@ -1216,10 +1216,9 @@ static int iep_probe(struct platform_device *pdev)
 
 	if (iommu_get_domain_for_dev(dev)) {
 		iep->empty_domain = iommu_paging_domain_alloc(dev);
-		if (IS_ERR(iep->empty_domain)) {
-			dev_warn(dev, "cannot allocate empty IOMMU domain\n");
-			iep->empty_domain = NULL;
-		}
+		if (IS_ERR(iep->empty_domain))
+			return dev_err_probe(dev, PTR_ERR(iep->empty_domain),
+					     "failed to allocate IOMMU domain\n");
 	}
 
 	pm_runtime_set_autosuspend_delay(dev, IEP_AUTOSUSPEND_MS);
