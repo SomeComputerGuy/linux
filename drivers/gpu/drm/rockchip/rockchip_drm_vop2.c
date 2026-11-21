@@ -4054,7 +4054,7 @@ static bool vop2_is_mirror_win(struct vop2_win *win)
 	}
 }
 
-/* RK3588 VP N takes Cluster N: VP0/1 fetch via AXI0, VP2/3 via AXI1. */
+/* RK3588 primary per video port; Cluster0/1 on AXI0, Cluster2/3 on AXI1. */
 static const u8 rk3588_vp_primary[] = {
 	ROCKCHIP_VOP2_CLUSTER0, ROCKCHIP_VOP2_CLUSTER1,
 	ROCKCHIP_VOP2_CLUSTER2, ROCKCHIP_VOP2_CLUSTER3,
