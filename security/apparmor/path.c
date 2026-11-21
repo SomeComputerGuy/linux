@@ -117,10 +117,18 @@ static int d_namespace_path(const struct path *path, char *buf, char **name,
 
 	/* resolve paths relative to chroot?*/
 	if (flags & PATH_CHROOT_REL) {
+		struct fs_struct *fs = current->fs;
 		struct path root;
-		get_fs_root(current->fs, &root);
+		unsigned int seq;
+
+		/* No root refs, as in d_path(): callers may hold spinlocks */
+		rcu_read_lock();
+		do {
+			seq = read_seqbegin(&fs->seq);
+			root = fs->root;
+		} while (read_seqretry(&fs->seq, seq));
 		res = __d_path(path, &root, buf, buflen);
-		path_put(&root);
+		rcu_read_unlock();
 	} else {
 		res = d_absolute_path(path, buf, buflen);
 		if (!our_mnt(path->mnt))
