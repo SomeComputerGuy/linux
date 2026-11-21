@@ -350,7 +350,8 @@ static void device_run(void *priv)
 	 * Apply the controls of the request first: they can change the bit
 	 * depth, and with it the CAPTURE format.
 	 */
-	v4l2_ctrl_request_setup(src->vb2_buf.req_obj.req, &ctx->ctrl_handler);
+	if (v4l2_ctrl_request_setup(src->vb2_buf.req_obj.req, &ctx->ctrl_handler))
+		goto err_clk_disable;
 
 	if (!ctx->is_encoder &&
 	    (!hantro_dec_buf_fits(ctx, &dst->vb2_buf) || !hantro_dec_frame_fits(ctx)))
@@ -550,10 +551,23 @@ static int hantro_jpeg_s_ctrl(struct v4l2_ctrl *ctrl)
 	return 0;
 }
 
+static bool hantro_has_monochrome_fmt(const struct hantro_ctx *ctx)
+{
+	const struct hantro_variant *variant = ctx->dev->variant;
+	unsigned int i;
+
+	for (i = 0; i < variant->num_dec_fmts; i++)
+		if (variant->dec_fmts[i].monochrome)
+			return true;
+
+	return false;
+}
+
 static int hantro_h264_s_ctrl(struct v4l2_ctrl *ctrl)
 {
+	const struct v4l2_ctrl_h264_sps *sps;
 	struct hantro_ctx *ctx;
-	bool monochrome;
+	bool monochrome, h264;
 	int ret;
 
 	ctx = container_of(ctrl->handler,
@@ -561,21 +575,21 @@ static int hantro_h264_s_ctrl(struct v4l2_ctrl *ctrl)
 
 	switch (ctrl->id) {
 	case V4L2_CID_STATELESS_H264_SPS:
-		monochrome = ctrl->p_new.p_h264_sps->chroma_format_idc == 0;
+		sps = ctrl->p_new.p_h264_sps;
+		/* The decoder writes luma only for High profile 4:0:0 */
+		monochrome = sps->profile_idc >= 100 && !sps->chroma_format_idc &&
+			     hantro_has_monochrome_fmt(ctx);
 		if (ctx->monochrome == monochrome)
 			return 0;
 
-		ctx->monochrome = monochrome;
-		/* Variants without a 4:0:0 format keep their formats */
-		if (!hantro_get_default_fmt(ctx, false, ctx->bit_depth,
-					    HANTRO_AUTO_POSTPROC)) {
-			ctx->monochrome = false;
-			return 0;
-		}
-		if (vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))) {
-			ctx->monochrome = !monochrome;
+		h264 = ctx->vpu_src_fmt->codec_mode == HANTRO_MODE_H264_DEC;
+		if (h264 && vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
 			return -EBUSY;
-		}
+
+		ctx->monochrome = monochrome;
+		if (!h264)
+			return 0;
+
 		ret = hantro_reset_raw_fmt(ctx, ctx->bit_depth, HANTRO_AUTO_POSTPROC);
 		if (ret)
 			ctx->monochrome = !monochrome;
