@@ -1317,7 +1317,9 @@ static void rockchip_vpu981_av1_dec_set_prob(struct hantro_ctx *ctx)
 	bool frame_is_intra = IS_INTRA(frame->frame_type);
 
 	if (error_resilient_mode || frame_is_intra ||
-	    frame->primary_ref_frame == AV1_PRIMARY_REF_NONE) {
+	    frame->primary_ref_frame >= AV1_PRIMARY_REF_NONE ||
+	    frame->ref_frame_idx[frame->primary_ref_frame] < 0 ||
+	    frame->ref_frame_idx[frame->primary_ref_frame] >= NUM_REF_FRAMES) {
 		av1_dec->cdfs = &av1_dec->default_cdfs;
 		av1_dec->cdfs_ndvc = &av1_dec->default_cdfs_ndvc;
 		rockchip_av1_default_coeff_probs(quantization->base_q_idx,
