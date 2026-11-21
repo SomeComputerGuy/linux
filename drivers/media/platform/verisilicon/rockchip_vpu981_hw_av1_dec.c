@@ -1787,7 +1787,8 @@ static void rockchip_vpu981_av1_dec_set_other_frames(struct hantro_ctx *ctx)
 	}
 
 	idx = rockchip_vpu981_get_frame_index(ctx, BWD_BUF_IDX);
-	if (rockchip_vpu981_av1_dec_get_dist(ctx, bwd_frame_offset, cur_frame_offset) > 0) {
+	if (idx >= 0 &&
+	    rockchip_vpu981_av1_dec_get_dist(ctx, bwd_frame_offset, cur_frame_offset) > 0) {
 		int bwd_mi_cols = av1_dec->frame_refs[idx].mi_cols;
 		int bwd_mi_rows = av1_dec->frame_refs[idx].mi_rows;
 		bool bwd_intra_only =
@@ -1802,7 +1803,8 @@ static void rockchip_vpu981_av1_dec_set_other_frames(struct hantro_ctx *ctx)
 	}
 
 	idx = rockchip_vpu981_get_frame_index(ctx, ALT2_BUF_IDX);
-	if (rockchip_vpu981_av1_dec_get_dist(ctx, alt2_frame_offset, cur_frame_offset) > 0) {
+	if (idx >= 0 &&
+	    rockchip_vpu981_av1_dec_get_dist(ctx, alt2_frame_offset, cur_frame_offset) > 0) {
 		int alt2_mi_cols = av1_dec->frame_refs[idx].mi_cols;
 		int alt2_mi_rows = av1_dec->frame_refs[idx].mi_rows;
 		bool alt2_intra_only =
@@ -1817,7 +1819,8 @@ static void rockchip_vpu981_av1_dec_set_other_frames(struct hantro_ctx *ctx)
 	}
 
 	idx = rockchip_vpu981_get_frame_index(ctx, ALT_BUF_IDX);
-	if (rockchip_vpu981_av1_dec_get_dist(ctx, alt_frame_offset, cur_frame_offset) > 0 &&
+	if (idx >= 0 &&
+	    rockchip_vpu981_av1_dec_get_dist(ctx, alt_frame_offset, cur_frame_offset) > 0 &&
 	    ref_stamp >= 0) {
 		int alt_mi_cols = av1_dec->frame_refs[idx].mi_cols;
 		int alt_mi_rows = av1_dec->frame_refs[idx].mi_rows;
