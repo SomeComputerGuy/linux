@@ -156,6 +156,7 @@ static int rockchip_vpu981_av1_dec_frame_ref(struct hantro_ctx *ctx,
 	const struct v4l2_ctrl_av1_frame *frame = ctrls->frame;
 	int i;
 
+	av1_dec->current_frame_index = AV1_INVALID_IDX;
 	for (i = 0; i < AV1_MAX_FRAME_BUF_COUNT; i++) {
 		int j;
 
@@ -173,6 +174,7 @@ static int rockchip_vpu981_av1_dec_frame_ref(struct hantro_ctx *ctx,
 		for (j = 0; j < V4L2_AV1_TOTAL_REFS_PER_FRAME; j++)
 			av1_dec->frame_refs[i].order_hints[j] = frame->order_hints[j];
 		av1_dec->frame_refs[i].used = true;
+		av1_dec->current_frame_index = i;
 
 		return i;
 	}
@@ -1277,26 +1279,18 @@ static void rockchip_vpu981_av1_dec_update_prob(struct hantro_ctx *ctx)
 	const struct v4l2_ctrl_av1_frame *frame = ctrls->frame;
 	bool frame_is_intra = IS_INTRA(frame->frame_type);
 	struct av1cdfs *out_cdfs = (struct av1cdfs *)av1_dec->prob_tbl_out.cpu;
-	int i;
+	int idx = av1_dec->current_frame_index;
+	struct mvcdfs stored_mv_cdf;
 
-	if (frame->flags & V4L2_AV1_FRAME_FLAG_DISABLE_FRAME_END_UPDATE_CDF)
+	if (frame->flags & V4L2_AV1_FRAME_FLAG_DISABLE_FRAME_END_UPDATE_CDF ||
+	    idx < 0)
 		return;
 
-	for (i = 0; i < NUM_REF_FRAMES; i++) {
-		if (frame->refresh_frame_flags & BIT(i)) {
-			struct mvcdfs stored_mv_cdf;
-
-			rockchip_av1_get_cdfs(ctx, i);
-			stored_mv_cdf = av1_dec->cdfs->mv_cdf;
-			*av1_dec->cdfs = *out_cdfs;
-			if (frame_is_intra) {
-				av1_dec->cdfs->mv_cdf = stored_mv_cdf;
-				*av1_dec->cdfs_ndvc = out_cdfs->mv_cdf;
-			}
-			rockchip_av1_store_cdfs(ctx,
-						frame->refresh_frame_flags);
-			break;
-		}
+	stored_mv_cdf = av1_dec->cdfs_last[idx].mv_cdf;
+	av1_dec->cdfs_last[idx] = *out_cdfs;
+	if (frame_is_intra) {
+		av1_dec->cdfs_last[idx].mv_cdf = stored_mv_cdf;
+		av1_dec->cdfs_last_ndvc[idx] = out_cdfs->mv_cdf;
 	}
 }
 
@@ -1315,19 +1309,22 @@ static void rockchip_vpu981_av1_dec_set_prob(struct hantro_ctx *ctx)
 	bool error_resilient_mode =
 	    !!(frame->flags & V4L2_AV1_FRAME_FLAG_ERROR_RESILIENT_MODE);
 	bool frame_is_intra = IS_INTRA(frame->frame_type);
+	int idx = AV1_INVALID_IDX;
 
-	if (error_resilient_mode || frame_is_intra ||
-	    frame->primary_ref_frame >= AV1_PRIMARY_REF_NONE ||
-	    frame->ref_frame_idx[frame->primary_ref_frame] < 0 ||
-	    frame->ref_frame_idx[frame->primary_ref_frame] >= NUM_REF_FRAMES) {
+	if (!error_resilient_mode && !frame_is_intra &&
+	    frame->primary_ref_frame < V4L2_AV1_REFS_PER_FRAME)
+		idx = rockchip_vpu981_get_frame_index(ctx, frame->primary_ref_frame);
+
+	if (idx < 0) {
 		av1_dec->cdfs = &av1_dec->default_cdfs;
 		av1_dec->cdfs_ndvc = &av1_dec->default_cdfs_ndvc;
 		rockchip_av1_default_coeff_probs(quantization->base_q_idx,
 						 av1_dec->cdfs);
 	} else {
-		rockchip_av1_get_cdfs(ctx, frame->ref_frame_idx[frame->primary_ref_frame]);
+		rockchip_av1_get_cdfs(ctx, idx);
 	}
-	rockchip_av1_store_cdfs(ctx, frame->refresh_frame_flags);
+	if (av1_dec->current_frame_index >= 0)
+		rockchip_av1_store_cdfs(ctx, av1_dec->current_frame_index);
 
 	memcpy(av1_dec->prob_tbl.cpu, av1_dec->cdfs, sizeof(struct av1cdfs));
 

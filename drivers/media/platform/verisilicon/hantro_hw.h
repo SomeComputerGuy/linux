@@ -407,8 +407,9 @@ struct hantro_av1_frame_ref {
  * @cdfs_ndvc:		current mv probabilities structure
  * @default_cdfs:	default probabilities structure
  * @default_cdfs_ndvc:	default mv probabilties structure
- * @cdfs_last:		stored probabilities structures
- * @cdfs_last_ndvc:	stored mv probabilities structures
+ * @cdfs_last:		probabilities stored with each frame_refs entry
+ * @cdfs_last_ndvc:	mv probabilities stored with each frame_refs entry
+ * @current_frame_index: frame_refs index of the frame being decoded
  */
 struct hantro_av1_dec_hw_ctx {
 	struct hantro_aux_buf db_data_col;
@@ -431,8 +432,9 @@ struct hantro_av1_dec_hw_ctx {
 	struct mvcdfs  *cdfs_ndvc;
 	struct av1cdfs default_cdfs;
 	struct mvcdfs  default_cdfs_ndvc;
-	struct av1cdfs cdfs_last[NUM_REF_FRAMES];
-	struct mvcdfs  cdfs_last_ndvc[NUM_REF_FRAMES];
+	struct av1cdfs cdfs_last[AV1_MAX_FRAME_BUF_COUNT];
+	struct mvcdfs  cdfs_last_ndvc[AV1_MAX_FRAME_BUF_COUNT];
+	int current_frame_index;
 };
 /**
  * struct hantro_postproc_ctx
