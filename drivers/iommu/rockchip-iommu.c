@@ -883,15 +883,12 @@ static int rk_iommu_map(struct iommu_domain *domain, unsigned long _iova,
 	u32 dte_index, pte_index;
 	int ret;
 
+	/* Map all @count pages up to the end of this page table */
+	size = min_t(size_t, size * count,
+		     (NUM_PT_ENTRIES - rk_iova_pte_index(iova)) * SPAGE_SIZE);
+
 	spin_lock_irqsave(&rk_domain->dt_lock, flags);
 
-	/*
-	 * pgsize_bitmap specifies iova sizes that fit in one page table
-	 * (1024 4-KiB pages = 4 MiB).
-	 * So, size will always be 4096 <= size <= 4194304.
-	 * Since iommu_map() guarantees that both iova and size will be
-	 * aligned, we will always only be mapping from a single dte here.
-	 */
 	page_table = rk_dte_get_page_table(rk_domain, iova);
 	if (IS_ERR(page_table)) {
 		spin_unlock_irqrestore(&rk_domain->dt_lock, flags);
@@ -924,15 +921,11 @@ static size_t rk_iommu_unmap(struct iommu_domain *domain, unsigned long _iova,
 	u32 *pte_addr;
 	size_t unmap_size;
 
+	size = min_t(size_t, size * count,
+		     (NUM_PT_ENTRIES - rk_iova_pte_index(iova)) * SPAGE_SIZE);
+
 	spin_lock_irqsave(&rk_domain->dt_lock, flags);
 
-	/*
-	 * pgsize_bitmap specifies iova sizes that fit in one page table
-	 * (1024 4-KiB pages = 4 MiB).
-	 * So, size will always be 4096 <= size <= 4194304.
-	 * Since iommu_unmap() guarantees that both iova and size will be
-	 * aligned, we will always only be unmapping from a single dte here.
-	 */
 	dte = rk_domain->dt[rk_iova_dte_index(iova)];
 	/* Just return 0 if iova is unmapped */
 	if (!rk_dte_is_pt_valid(dte)) {
