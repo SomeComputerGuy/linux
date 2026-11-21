@@ -4406,19 +4406,12 @@ void rockchip_av1_get_cdfs(struct hantro_ctx *ctx, u32 ref_idx)
 	av1_dec->cdfs_ndvc = &av1_dec->cdfs_last_ndvc[ref_idx];
 }
 
-void rockchip_av1_store_cdfs(struct hantro_ctx *ctx,
-			     u32 refresh_frame_flags)
+void rockchip_av1_store_cdfs(struct hantro_ctx *ctx, u32 ref_idx)
 {
 	struct hantro_av1_dec_hw_ctx *av1_dec = &ctx->av1_dec;
-	int i;
 
-	for (i = 0; i < NUM_REF_FRAMES; i++) {
-		if (refresh_frame_flags & (1 << i)) {
-			if (&av1_dec->cdfs_last[i] != av1_dec->cdfs) {
-				av1_dec->cdfs_last[i] = *av1_dec->cdfs;
-				av1_dec->cdfs_last_ndvc[i] =
-				    *av1_dec->cdfs_ndvc;
-			}
-		}
+	if (&av1_dec->cdfs_last[ref_idx] != av1_dec->cdfs) {
+		av1_dec->cdfs_last[ref_idx] = *av1_dec->cdfs;
+		av1_dec->cdfs_last_ndvc[ref_idx] = *av1_dec->cdfs_ndvc;
 	}
 }

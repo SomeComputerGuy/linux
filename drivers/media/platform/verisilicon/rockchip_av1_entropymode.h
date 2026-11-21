@@ -262,8 +262,7 @@ struct av1cdfs {
 	u16 dummy3[16];
 };
 
-void rockchip_av1_store_cdfs(struct hantro_ctx *ctx,
-			     u32 refresh_frame_flags);
+void rockchip_av1_store_cdfs(struct hantro_ctx *ctx, u32 ref_idx);
 void rockchip_av1_get_cdfs(struct hantro_ctx *ctx, u32 ref_idx);
 void rockchip_av1_set_default_cdfs(struct av1cdfs *cdfs,
 				   struct mvcdfs *cdfs_ndvc);
