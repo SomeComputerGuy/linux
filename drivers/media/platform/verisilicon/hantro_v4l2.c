@@ -115,7 +115,7 @@ hantro_check_fmt_match(const struct hantro_ctx *ctx,
 		       const struct hantro_fmt *fmt, int bit_depth)
 {
 	if (!ctx->is_encoder && fmt->codec_mode == HANTRO_MODE_NONE &&
-	    fmt->monochrome != ctx->monochrome)
+	    fmt->monochrome != hantro_is_monochrome(ctx))
 		return false;
 
 	return hantro_check_depth_match(fmt, bit_depth);
@@ -402,7 +402,7 @@ static int hantro_try_fmt(const struct hantro_ctx *ctx,
 		fmt = NULL;
 	/* A 4:0:0 stream is decoded to a 4:0:0 format only, and vice versa */
 	if (fmt && !coded && !ctx->is_encoder &&
-	    fmt->monochrome != ctx->monochrome)
+	    fmt->monochrome != hantro_is_monochrome(ctx))
 		fmt = NULL;
 	if (!fmt) {
 		fmt = hantro_get_default_fmt(ctx, coded, HANTRO_DEFAULT_BIT_DEPTH, HANTRO_AUTO_POSTPROC);
@@ -759,8 +759,6 @@ static int hantro_set_fmt_out(struct hantro_ctx *ctx,
 	 * changes to the raw format.
 	 */
 	if (!ctx->is_encoder) {
-		/* A new stream: assume chroma until its H.264 SPS says otherwise */
-		ctx->monochrome = false;
 		hantro_reset_raw_fmt(ctx,
 				     hantro_get_format_depth(pix_mp->pixelformat),
 				     need_postproc);
