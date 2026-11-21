@@ -1350,6 +1350,9 @@ rockchip_vpu981_av1_dec_init_scaling_function(const u8 *values, const u8 *scalin
 		return;
 	}
 
+	for (i = 0; i < values[0]; i++)
+		scaling_lut[i] = scaling[0];
+
 	for (point = 0; point < num_points - 1; point++) {
 		int x;
 		s32 delta_y = scaling[point + 1] - scaling[point];
