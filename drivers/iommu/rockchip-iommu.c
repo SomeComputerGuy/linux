@@ -1411,6 +1411,8 @@ static int __maybe_unused rk_iommu_resume(struct device *dev)
  *
  * Some masters reset their IOMMU with themselves, which turns paging off.
  *
+ * Context: may sleep.
+ *
  * Return: 0 on success or a negative error code.
  */
 int rockchip_iommu_restore(struct device *dev)
