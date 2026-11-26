@@ -11,6 +11,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
 
 #include <media/v4l2-common.h>
@@ -113,11 +114,13 @@ static void iep_reset(struct iep_dev *iep)
 		  IEP2_RST_PROTECT_EN);
 	ret = readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
 					 status & IEP2_ARST_FINISH_DONE, 0, 100);
-	if (ret && iep->rstc) {
-		dev_warn(iep->dev, "soft reset timeout, using CRU reset\n");
-		reset_control_assert(iep->rstc);
-		udelay(5);
-		reset_control_deassert(iep->rstc);
+	if (ret) {
+		dev_warn(iep->dev, "soft reset timeout\n");
+		if (iep->rstc) {
+			reset_control_assert(iep->rstc);
+			udelay(5);
+			reset_control_deassert(iep->rstc);
+		}
 	}
 	iep_write(iep, IEP2_INT_CLR, 0xffffffff);
 
@@ -231,6 +234,7 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 		  IEP2_COMB_OSD_VLD(0xff) | IEP2_COMB_T_THR(4) |
 		  IEP2_COMB_FEATURE_THR(16) | IEP2_COMB_CNT_THR(0));
 
+	iep_write(iep, IEP2_INT_CLR, 0xffffffff);
 	iep_write(iep, IEP2_INT_EN,
 		  IEP2_INT_FRM_DONE | IEP2_INT_OSD_MAX |
 		  IEP2_INT_BUS_ERROR | IEP2_INT_TIMEOUT);
@@ -315,7 +319,6 @@ static void iep_device_run(void *priv)
 
 	/* No DMA without paging until the power domain resets the IOMMU */
 	if (READ_ONCE(iep->iommu_lost)) {
-		WRITE_ONCE(test_lost_jobs, test_lost_jobs + 1);
 		iep_fail_job(ctx);
 		return;
 	}
@@ -381,11 +384,11 @@ static void iep_device_run(void *priv)
 			dst_bot = vb2_dma_contig_plane_dma_addr(&dst1->vb2_buf, 0);
 	}
 
-	/* No look-ahead: the current frame is also the next one */
 	dev_dbg(iep->dev,
 		"mode %u order %u src %pad prv %pad dst %pad %pad\n", mode, bff,
 		&src_addr, &prv_addr, &dst_top, &dst_bot);
 
+	/* No look-ahead: the current frame is also the next one */
 	iep_hw_config(ctx, mode,
 		      bff ? IEP2_DIL_FIELD_ORDER_BT : IEP2_DIL_FIELD_ORDER_TB,
 		      prv_addr, src_addr, src_addr, dst_top, dst_bot);
@@ -472,7 +475,10 @@ static void iep_watchdog(struct work_struct *work)
 		return;
 
 	dev_err(iep->dev, "frame processing timed out\n");
+	/* Waits for a late IRQ thread, which must not take the next job */
+	disable_irq(iep->irq);
 	iep_reset(iep);
+	enable_irq(iep->irq);
 	iep_job_done(ctx, VB2_BUF_STATE_ERROR);
 }
 
@@ -1154,18 +1160,6 @@ static int iep_probe(struct platform_device *pdev)
 	ret = devm_add_action_or_reset(dev, iep_pd_nb_remove, dev);
 	if (ret)
 		return ret;
-
-	{
-		struct device_node *np = of_parse_phandle(dev->of_node,
-							  "iommus", 0);
-
-		if (np) {
-			test_mmu = of_iomap(np, 0);
-			of_node_put(np);
-		}
-		if (dev_pm_genpd_add_notifier(dev, &iep_test_genpd_nb))
-			dev_warn(dev, "TEST: no genpd notifier\n");
-	}
 
 	pm_runtime_set_autosuspend_delay(dev, IEP_AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(dev);
