@@ -1037,6 +1037,8 @@ static int iep_runtime_suspend(struct device *dev)
 	struct iep_dev *iep = dev_get_drvdata(dev);
 
 	clk_bulk_disable_unprepare(iep->num_clks, iep->clks);
+	/* The IOMMU suspends with us and its resume reprograms it */
+	iep->iommu_lost = false;
 
 	return 0;
 }
@@ -1044,8 +1046,6 @@ static int iep_runtime_suspend(struct device *dev)
 static int iep_runtime_resume(struct device *dev)
 {
 	struct iep_dev *iep = dev_get_drvdata(dev);
-
-	iep->iommu_lost = false;
 
 	return clk_bulk_prepare_enable(iep->num_clks, iep->clks);
 }
