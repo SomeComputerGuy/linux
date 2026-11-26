@@ -24,9 +24,6 @@ properties:
   reg:
     maxItems: 1
 
-  interrupts:
-    maxItems: 1
-
   clocks:
     items:
       - description: AXI bus clock
@@ -38,6 +35,9 @@ properties:
       - const: aclk
       - const: hclk
       - const: sclk
+
+  interrupts:
+    maxItems: 1
 
   resets:
     items:
@@ -60,9 +60,9 @@ properties:
 required:
   - compatible
   - reg
-  - interrupts
   - clocks
   - clock-names
+  - interrupts
   - power-domains
   - iommus
 
@@ -82,10 +82,10 @@ examples:
       deinterlace@fdbb0000 {
         compatible = "rockchip,rk3588-iep2", "rockchip,rk3568-iep2";
         reg = <0x0 0xfdbb0000 0x0 0x500>;
-        interrupts = <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>;
         clocks = <&cru ACLK_IEP2P0>, <&cru HCLK_IEP2P0>,
                  <&cru CLK_IEP2P0_CORE>;
         clock-names = "aclk", "hclk", "sclk";
+        interrupts = <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH>;
         resets = <&cru SRST_A_IEP2P0>, <&cru SRST_H_IEP2P0>,
                  <&cru SRST_IEP2P0_CORE>;
         reset-names = "axi", "ahb", "core";
