@@ -8,6 +8,7 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/iopoll.h>
 #include <soc/rockchip/pm_domains.h>
 
 #include "hantro.h"
@@ -770,36 +771,9 @@ static irqreturn_t rockchip_vpu1_vepu_irq(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static irqreturn_t rockchip_vpu2_vdpu_irq(int irq, void *dev_id)
-{
-	struct hantro_dev *vpu = dev_id;
-	enum vb2_buffer_state state;
-	u32 status, en;
+		}
 
-	status = vdpu_read(vpu, VDPU_REG_INTERRUPT);
-	if (!(status & VDPU_REG_INTERRUPT_DEC_IRQ))
-		return IRQ_NONE;
-
-	/* Read DEC_E with the status, before the clear, as G2 does. */
-	en = vdpu_read(vpu, VDPU_REG_EN_FLAGS);
-	vdpu_write(vpu, 0, VDPU_REG_INTERRUPT);
-
-	state = (status & VDPU_REG_INTERRUPT_DEC_RDY_INT) ?
-		VB2_BUF_STATE_DONE : VB2_BUF_STATE_ERROR;
-	if (state == VB2_BUF_STATE_ERROR) {
-		dev_info_ratelimited(vpu->dev, "TEST vdpu2 error irq status 0x%08x\n", status);
-		if (status & VDPU_REG_INTERRUPT_DEC_BUS_INT)
-			dev_warn_ratelimited(vpu->dev, "bus error detected.\n");
-		if (status & VDPU_REG_INTERRUPT_DEC_ERROR_INT)
-			dev_warn_ratelimited(vpu->dev, "decode error detected.\n");
-		if (status & VDPU_REG_INTERRUPT_DEC_TIMEOUT)
-			dev_warn_ratelimited(vpu->dev, "frame decode timed out.\n");
-
-		/* Still enabled: a later interrupt or the watchdog ends the job. */
-		if (en & VDPU_REG_INTERRUPT_DEC_E) {
-			test_vdpu2_running++;
-			dev_info(vpu->dev, "TEST vdpu2 still enabled after status 0x%08x\n", status);
-			return IRQ_HANDLED;
+		rockchip_vpu2_dec_soft_reset(vpu);
 	}
 
 	vdpu_write(vpu, 0, VDPU_REG_AXI_CTRL);
@@ -994,8 +968,7 @@ static void rockchip_vpu2_dec_reset(struct hantro_ctx *ctx)
 	struct hantro_dev *vpu = ctx->dev;
 
 	vdpu_write(vpu, VDPU_REG_INTERRUPT_DEC_IRQ_DIS, VDPU_REG_INTERRUPT);
-	vdpu_write(vpu, 0, VDPU_REG_EN_FLAGS);
-	vdpu_write(vpu, 1, VDPU_REG_SOFT_RESET);
+	rockchip_vpu2_dec_soft_reset(vpu);
 }
 
 static void rockchip_vpu2_enc_reset(struct hantro_ctx *ctx)
