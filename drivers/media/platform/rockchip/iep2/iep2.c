@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Rockchip IEP2 deinterlacer
- *
- * Based on the Rockchip BSP mpp_iep2.c (GPL-2.0+ OR MIT),
- * Copyright (c) 2020 Rockchip Electronics Co., Ltd.,
- * Ding Wei <leo.ding@rock-chips.com>, Alpha Lin <alpha.lin@rock-chips.com>
+ * Based on the Rockchip BSP mpp_iep2.c
+ * Copyright (c) 2020 Rockchip Electronics Co., Ltd.
  */
 
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/interrupt.h>
-#include <linux/iommu.h>
 #include <linux/iopoll.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -22,14 +18,14 @@
 #include <media/v4l2-ioctl.h>
 #include <media/videobuf2-dma-contig.h>
 
+#include <soc/rockchip/rockchip_iommu.h>
+
 #include "iep2.h"
 #include "iep2-regs.h"
 
 #define IEP_WATCHDOG_MS		500
 #define IEP_AUTOSUSPEND_MS	100
-
-#define IEP_IRQ_IOMMU_FAULT	BIT(31)
-#define IEP_MAX_FOREIGN_IRQS	4
+#define IEP_MD_LAMBDA		4
 
 static const struct iep_fmt iep_formats[] = {
 	{
@@ -55,6 +51,7 @@ static const struct iep_fmt iep_formats[] = {
 	},
 };
 
+/* Motion curve: 64 7-bit entries, 0 (static) to 64 (moving); MPP default */
 static const u32 iep_mtn_tab[IEP2_DIL_MTN_TAB_NUM] = {
 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
 	0x01010000, 0x06050302, 0x0f0d0a08, 0x1c191512,
@@ -103,21 +100,6 @@ static enum v4l2_field iep_buf_field(struct iep_ctx *ctx,
 	return field;
 }
 
-static int iep_iommu_restore(struct iep_dev *iep)
-{
-	int ret;
-
-	if (!iep->empty_domain)
-		return 0;
-
-	/* A reset leaves the IOMMU in bypass; reattaching reprograms it */
-	ret = iommu_attach_device(iep->empty_domain, iep->dev);
-	if (!ret)
-		iommu_detach_device(iep->empty_domain, iep->dev);
-
-	return ret;
-}
-
 static void iep_reset(struct iep_dev *iep)
 {
 	u32 status;
@@ -126,25 +108,26 @@ static void iep_reset(struct iep_dev *iep)
 	/* The shared IRQ handlers must not touch the block in reset */
 	disable_hardirq(iep->irq);
 
-	/* The core too: after a bus-only reset it keeps the IOMMU busy */
+	iep_write(iep, IEP2_INT_EN, 0);
 	iep_write(iep, IEP2_CONFIG0, IEP2_CCLK_SRESET_P | IEP2_ACLK_SRESET_P |
 		  IEP2_RST_PROTECT_EN);
 	ret = readl_relaxed_poll_timeout(iep->regs + IEP2_STATUS, status,
 					 status & IEP2_ARST_FINISH_DONE, 0, 100);
-	if (ret)
+	if (ret && iep->rstc) {
 		dev_warn(iep->dev, "soft reset timeout, using CRU reset\n");
-	/* Also when the last reset left the IOMMU unusable */
-	if ((ret || iep->iommu_lost) && iep->rstc) {
 		reset_control_assert(iep->rstc);
 		udelay(5);
 		reset_control_deassert(iep->rstc);
 	}
+	iep_write(iep, IEP2_INT_CLR, 0xffffffff);
 
-	ret = iep_iommu_restore(iep);
+	/* The reset turns the IOMMU's paging off */
+	ret = rockchip_iommu_restore(iep->dev);
 	enable_irq(iep->irq);
-	if (ret)
-		dev_err_ratelimited(iep->dev, "reset failed: %d\n", ret);
-	iep->iommu_lost = ret;
+	if (ret) {
+		dev_err(iep->dev, "IOMMU restore failed: %d\n", ret);
+		iep->iommu_lost = true;
+	}
 }
 
 static void iep_set_src(struct iep_dev *iep, u32 y_reg, u32 uv_reg, u32 v_reg,
@@ -169,7 +152,6 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 	u32 dst_luma = dst_stride * height;
 	u32 tiles_x = DIV_ROUND_UP(width, IEP_TILE_W);
 	u32 tiles_y = DIV_ROUND_UP(height, IEP_TILE_H);
-	u32 md_lambda = 4;
 	unsigned int i;
 	u32 reg;
 
@@ -190,12 +172,10 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 
 	reg = IEP2_DIL_MV_HIST_EN | IEP2_DIL_COMB_EN | IEP2_DIL_BLE_EN |
 	      IEP2_DIL_EEDI_EN | IEP2_DIL_MEMC_EN | IEP2_DIL_OSD_EN |
-	      IEP2_DIL_PD_EN | IEP2_DIL_FF_EN |
+	      IEP2_DIL_PD_EN | IEP2_DIL_FF_EN | IEP2_DIL_MD_PRE_EN |
 	      IEP2_DIL_FIELD_ORDER(field_order) |
 	      IEP2_DIL_OUT_MODE(IEP2_DIL_OUT_MODE_LINE) |
 	      IEP2_DIL_MODE(mode);
-	if (md_lambda < 8)
-		reg |= IEP2_DIL_MD_PRE_EN;
 	iep_write(iep, IEP2_DIL_CONFIG0, reg);
 
 	iep_set_src(iep, IEP2_SRC_ADDR_CURY, IEP2_SRC_ADDR_CURUV,
@@ -220,7 +200,7 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 	iep_write(iep, IEP2_DST_ADDR_BOTC, dst_bot + dst_luma);
 
 	iep_write(iep, IEP2_MD_CONFIG0,
-		  IEP2_MD_THETA(1) | IEP2_MD_R(6) | IEP2_MD_LAMBDA(md_lambda));
+		  IEP2_MD_THETA(1) | IEP2_MD_R(6) | IEP2_MD_LAMBDA(IEP_MD_LAMBDA));
 	iep_write(iep, IEP2_DECT_CONFIG0,
 		  IEP2_DECT_RESI_THR(30) | IEP2_OSD_AREA_NUM(0) |
 		  IEP2_OSD_GRADH_THR(60) | IEP2_OSD_GRADV_THR(60));
@@ -256,15 +236,6 @@ static void iep_hw_config(struct iep_ctx *ctx, u32 mode, u32 field_order,
 		  IEP2_INT_BUS_ERROR | IEP2_INT_TIMEOUT);
 }
 
-static void iep_pm_put(struct iep_dev *iep)
-{
-	/* A power cycle of the domain restores a lost IOMMU: don't wait */
-	if (iep->iommu_lost)
-		pm_runtime_put_sync_suspend(iep->dev);
-	else
-		pm_runtime_put_autosuspend(iep->dev);
-}
-
 static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 {
 	struct iep_dev *iep = ctx->iep;
@@ -292,7 +263,7 @@ static void iep_job_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
 	}
 	ctx->job_ndst = 0;
 
-	iep_pm_put(iep);
+	pm_runtime_put_autosuspend(iep->dev);
 	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
@@ -339,22 +310,18 @@ static void iep_device_run(void *priv)
 	bool motion_adaptive = READ_ONCE(ctx->motion_adaptive);
 	bool field_rate = READ_ONCE(ctx->field_rate);
 	bool bff, first_frame;
-	unsigned long flags;
 	u32 mode;
 	int ret;
 
-	ret = pm_runtime_resume_and_get(iep->dev);
-	if (ret < 0) {
-		dev_err(iep->dev, "failed to resume: %d\n", ret);
+	/* No DMA without paging; the IOMMU's runtime resume restores it */
+	if (iep->iommu_lost) {
 		iep_fail_job(ctx);
 		return;
 	}
 
-	/* No DMA while the IOMMU may be in bypass */
-	if (iep->iommu_lost)
-		iep_reset(iep);
-	if (iep->iommu_lost) {
-		iep_pm_put(iep);
+	ret = pm_runtime_resume_and_get(iep->dev);
+	if (ret < 0) {
+		dev_err(iep->dev, "failed to resume: %d\n", ret);
 		iep_fail_job(ctx);
 		return;
 	}
@@ -418,22 +385,13 @@ static void iep_device_run(void *priv)
 		"mode %u order %u src %pad prv %pad dst %pad %pad\n", mode, bff,
 		&src_addr, &prv_addr, &dst_top, &dst_bot);
 
-	/* Left over from a reset or an aborted job */
-	iep_write(iep, IEP2_INT_CLR, 0xffffffff);
 	iep_hw_config(ctx, mode,
 		      bff ? IEP2_DIL_FIELD_ORDER_BT : IEP2_DIL_FIELD_ORDER_TB,
 		      prv_addr, src_addr, src_addr, dst_top, dst_bot);
 
-	spin_lock_irqsave(&iep->irq_lock, flags);
-	iep->busy = true;
-	iep->irq_status = 0;
-	iep->foreign_irqs = 0;
-	WRITE_ONCE(test_job_start, jiffies);
 	schedule_delayed_work(&iep->watchdog_work,
-			      msecs_to_jiffies(READ_ONCE(test_watchdog_ms) ?:
-					       IEP_WATCHDOG_MS));
+			      msecs_to_jiffies(IEP_WATCHDOG_MS));
 	writel(IEP2_FRM_EN, iep->regs + IEP2_FRM_START);
-	spin_unlock_irqrestore(&iep->irq_lock, flags);
 }
 
 static int iep_job_ready(void *priv)
@@ -456,39 +414,22 @@ static irqreturn_t iep_irq(int irq, void *data)
 	irqreturn_t ret = IRQ_NONE;
 	u32 status;
 
-	/* Shared with the IOMMU: registers are only accessible during a job */
-	spin_lock(&iep->irq_lock);
-	if (!iep->busy)
-		goto out;
+	/* Shared with the IOMMU: only an IEP with a job in flight can raise it */
+	if (pm_runtime_get_if_in_use(iep->dev) <= 0)
+		return IRQ_NONE;
 
 	status = iep_read(iep, IEP2_INT_STS);
-	if (!status) {
-		/* IOMMU fault: the IEP would retry the read forever */
-		if (++iep->foreign_irqs < IEP_MAX_FOREIGN_IRQS)
-			goto out;
-
-		iep_write(iep, IEP2_INT_EN, 0);
-		iep_write(iep, IEP2_CONFIG0, IEP2_ACLK_SRESET_P);
-		iep->busy = false;
-		iep->irq_status = IEP_IRQ_IOMMU_FAULT;
-		ret = IRQ_WAKE_THREAD;
-		goto out;
-	}
-
-	if (status & IEP2_INT_VALID) {
-		/* Nothing may assert the shared line once busy is false */
-		iep_write(iep, IEP2_INT_EN, 0);
-		iep_write(iep, IEP2_INT_CLR, 0xffffffff);
-		iep->busy = false;
-		iep->irq_status = status;
-		ret = IRQ_WAKE_THREAD;
-	} else {
-		/* Not all bits: a FRM_DONE after the read must stay pending */
+	if (status) {
 		iep_write(iep, IEP2_INT_CLR, status);
 		ret = IRQ_HANDLED;
 	}
-out:
-	spin_unlock(&iep->irq_lock);
+	if (status & IEP2_INT_VALID) {
+		iep_write(iep, IEP2_INT_EN, 0);
+		iep->irq_status = status;
+		ret = IRQ_WAKE_THREAD;
+	}
+
+	pm_runtime_put_noidle(iep->dev);
 
 	return ret;
 }
@@ -498,23 +439,18 @@ static irqreturn_t iep_irq_thread(int irq, void *data)
 	struct iep_dev *iep = data;
 	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
 	struct iep_ctx *ctx;
-	u32 status;
 
-	/* A watchdog that tests busy after the next job started would fail it */
-	cancel_delayed_work_sync(&iep->watchdog_work);
-
-	spin_lock_irq(&iep->irq_lock);
-	status = iep->irq_status;
-	spin_unlock_irq(&iep->irq_lock);
+	/* Otherwise the watchdog runs and finishes the job */
+	if (!cancel_delayed_work(&iep->watchdog_work))
+		return IRQ_HANDLED;
 
 	ctx = v4l2_m2m_get_curr_priv(iep->m2m_dev);
 	if (WARN_ON(!ctx))
 		return IRQ_HANDLED;
 
-	if (status & (IEP2_INT_BUS_ERROR | IEP2_INT_TIMEOUT |
-		      IEP_IRQ_IOMMU_FAULT)) {
+	if (iep->irq_status & (IEP2_INT_BUS_ERROR | IEP2_INT_TIMEOUT)) {
 		dev_err_ratelimited(iep->dev, "job failed, status %#x\n",
-				    status);
+				    iep->irq_status);
 		iep_reset(iep);
 		state = VB2_BUF_STATE_ERROR;
 	}
@@ -529,20 +465,6 @@ static void iep_watchdog(struct work_struct *work)
 	struct iep_dev *iep = container_of(to_delayed_work(work),
 					   struct iep_dev, watchdog_work);
 	struct iep_ctx *ctx;
-	bool timeout;
-
-	/* Mask first: a late completion must not hold the shared line */
-	spin_lock_irq(&iep->irq_lock);
-	timeout = iep->busy;
-	if (timeout) {
-		iep_write(iep, IEP2_INT_EN, 0);
-		iep_write(iep, IEP2_INT_CLR, 0xffffffff);
-		iep->busy = false;
-	}
-	spin_unlock_irq(&iep->irq_lock);
-
-	if (!timeout)
-		return;
 
 	ctx = v4l2_m2m_get_curr_priv(iep->m2m_dev);
 	if (WARN_ON(!ctx))
@@ -607,7 +529,6 @@ static int iep_buf_prepare(struct vb2_buffer *vb)
 		return 0;
 	}
 
-	/* The tail padding is optional */
 	if (vb2_get_plane_payload(vb, 0) <
 	    pix->plane_fmt[0].sizeimage - IEP_SRC_TAIL) {
 		dev_dbg(ctx->iep->dev, "OUTPUT payload %lu too small\n",
@@ -720,7 +641,6 @@ static int iep_queue_init(void *priv, struct vb2_queue *src_vq,
 	src_vq->timestamp_flags = V4L2_BUF_FLAG_TIMESTAMP_COPY;
 	src_vq->lock = &ctx->iep->mutex;
 	src_vq->dev = ctx->iep->dev;
-	/* Motion adaptive holds one OUTPUT buffer as reference */
 	src_vq->min_reqbufs_allocation = 2;
 
 	ret = vb2_queue_init(src_vq);
@@ -976,7 +896,6 @@ static int iep_s_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_DEINTERLACING_MODE:
 		field_rate = ctrl->val == IEP_DEINT_BOB_FIELD ||
 			     ctrl->val == IEP_DEINT_MA_FIELD;
-		/* The rate sets the CAPTURE buffers per job: fixed while streaming */
 		if (field_rate != ctx->field_rate && ctx->fh.m2m_ctx &&
 		    (vb2_is_streaming(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)) ||
 		     vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx))))
@@ -1008,7 +927,6 @@ static int iep_ctrls_init(struct iep_ctx *ctx)
 	struct v4l2_ctrl_handler *hdl = &ctx->ctrl_handler;
 
 	v4l2_ctrl_handler_init(hdl, 1);
-	/* Without look-ahead, motion adaptive is not reliably better */
 	v4l2_ctrl_new_std_menu_items(hdl, &iep_ctrl_ops,
 				     V4L2_CID_DEINTERLACING_MODE,
 				     IEP_DEINT_MA_FIELD, 0, IEP_DEINT_BOB_FRAME,
@@ -1039,8 +957,8 @@ static int iep_open(struct file *file)
 	ctx->iep = iep;
 	ctx->fmt = &iep_formats[0];
 
-	ctx->src_fmt.width = 720;
-	ctx->src_fmt.height = 576;
+	ctx->src_fmt.width = IEP_DEF_WIDTH;
+	ctx->src_fmt.height = IEP_DEF_HEIGHT;
 	ctx->src_fmt.field = V4L2_FIELD_INTERLACED_TB;
 	ctx->src_fmt.colorspace = V4L2_COLORSPACE_SMPTE170M;
 	iep_fill_pix(&ctx->src_fmt, ctx->fmt, IEP_SRC_TAIL);
@@ -1127,10 +1045,11 @@ static int iep_runtime_resume(struct device *dev)
 {
 	struct iep_dev *iep = dev_get_drvdata(dev);
 
+	iep->iommu_lost = false;
+
 	return clk_bulk_prepare_enable(iep->num_clks, iep->clks);
 }
 
-/* Open files keep iep_dev alive after unbind, through v4l2_dev */
 static void iep_v4l2_release(struct v4l2_device *v4l2_dev)
 {
 	struct iep_dev *iep = container_of(v4l2_dev, struct iep_dev, v4l2_dev);
@@ -1162,7 +1081,6 @@ static int iep_probe(struct platform_device *pdev)
 	iep->dev = dev;
 	iep->vfd = iep_video_device;
 	mutex_init(&iep->mutex);
-	spin_lock_init(&iep->irq_lock);
 	INIT_DELAYED_WORK(&iep->watchdog_work, iep_watchdog);
 
 	ret = v4l2_device_register(dev, &iep->v4l2_dev);
@@ -1173,7 +1091,7 @@ static int iep_probe(struct platform_device *pdev)
 	}
 	iep->v4l2_dev.release = iep_v4l2_release;
 
-	/* Put after the devm IRQ, which is requested later, is freed */
+	/* Registered before the IRQ, so it runs after the IRQ is freed */
 	ret = devm_add_action_or_reset(dev, iep_put, iep);
 	if (ret)
 		return ret;
@@ -1214,13 +1132,6 @@ static int iep_probe(struct platform_device *pdev)
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
 
-	if (iommu_get_domain_for_dev(dev)) {
-		iep->empty_domain = iommu_paging_domain_alloc(dev);
-		if (IS_ERR(iep->empty_domain))
-			return dev_err_probe(dev, PTR_ERR(iep->empty_domain),
-					     "failed to allocate IOMMU domain\n");
-	}
-
 	pm_runtime_set_autosuspend_delay(dev, IEP_AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(dev);
 	pm_runtime_enable(dev);
@@ -1248,8 +1159,6 @@ static int iep_probe(struct platform_device *pdev)
 err_pm:
 	pm_runtime_dont_use_autosuspend(dev);
 	pm_runtime_disable(dev);
-	if (iep->empty_domain)
-		iommu_domain_free(iep->empty_domain);
 	return ret;
 }
 
@@ -1258,22 +1167,17 @@ static void iep_remove(struct platform_device *pdev)
 	struct iep_dev *iep = platform_get_drvdata(pdev);
 
 	video_unregister_device(&iep->vfd);
-	/* Waits for ioctls in flight; keeps iep_release() off the running ctx */
+	/* Wait for ioctls in flight before suspending the m2m core */
 	mutex_lock(&iep->mutex);
 	v4l2_m2m_suspend(iep->m2m_dev);
 	mutex_unlock(&iep->mutex);
 	cancel_delayed_work_sync(&iep->watchdog_work);
 
-	/* Disabling runtime PM drops a pending autosuspend */
 	pm_runtime_dont_use_autosuspend(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 	if (!pm_runtime_status_suspended(&pdev->dev))
 		iep_runtime_suspend(&pdev->dev);
 	pm_runtime_set_suspended(&pdev->dev);
-
-	if (iep->empty_domain)
-		iommu_domain_free(iep->empty_domain);
-	iep->empty_domain = NULL;
 }
 
 static int iep_suspend(struct device *dev)
