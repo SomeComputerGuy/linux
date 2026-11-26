@@ -7,7 +7,6 @@
 #include <linux/mutex.h>
 #include <linux/reset.h>
 #include <linux/sizes.h>
-#include <linux/spinlock.h>
 #include <linux/workqueue.h>
 
 #include <media/v4l2-ctrls.h>
@@ -25,6 +24,8 @@
 #define IEP_MAX_WIDTH		1920U
 #define IEP_MIN_HEIGHT		16U
 #define IEP_MAX_HEIGHT		1088U
+#define IEP_DEF_WIDTH		720U
+#define IEP_DEF_HEIGHT		576U
 
 #define IEP_MAX_STRIDE		(0xffff * 4)
 #define IEP_STRIDE_ALIGN	16
@@ -62,7 +63,7 @@ struct iep_dev {
 	struct clk_bulk_data *clks;
 	int num_clks;
 	struct reset_control *rstc;
-	struct iommu_domain *empty_domain;
+	/* a reset left the IOMMU unprogrammed */
 	bool iommu_lost;
 
 	void *roi_cpu;
@@ -70,11 +71,7 @@ struct iep_dev {
 
 	struct delayed_work watchdog_work;
 	int irq;
-	/* protects busy and irq_status */
-	spinlock_t irq_lock;
-	bool busy;
 	u32 irq_status;
-	unsigned int foreign_irqs;
 };
 
 struct iep_ctx {
