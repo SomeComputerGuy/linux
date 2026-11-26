@@ -5,6 +5,7 @@
 
 #include <linux/clk.h>
 #include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/reset.h>
 #include <linux/sizes.h>
 #include <linux/workqueue.h>
@@ -63,8 +64,9 @@ struct iep_dev {
 	struct clk_bulk_data *clks;
 	int num_clks;
 	struct reset_control *rstc;
-	/* a reset left the IOMMU unprogrammed */
+	/* a reset left the IOMMU unprogrammed, until a power-off */
 	bool iommu_lost;
+	struct notifier_block pd_nb;
 
 	void *roi_cpu;
 	dma_addr_t roi_dma;
