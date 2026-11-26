@@ -51,7 +51,7 @@ static const struct iep_fmt iep_formats[] = {
 	},
 };
 
-/* Motion curve: 64 7-bit entries, 0 (static) to 64 (moving); MPP default */
+/* MPP default motion table: 64 7-bit entries, 0..64 */
 static const u32 iep_mtn_tab[IEP2_DIL_MTN_TAB_NUM] = {
 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
 	0x01010000, 0x06050302, 0x0f0d0a08, 0x1c191512,
