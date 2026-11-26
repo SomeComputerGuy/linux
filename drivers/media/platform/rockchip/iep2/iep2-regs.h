@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later OR MIT */
 /*
- * Based on the Rockchip BSP rockchip_iep2_regs.h,
+ * Based on the Rockchip BSP rockchip_iep2_regs.h
  * Copyright (c) 2020 Fuzhou Rockchip Electronics Co., Ltd
- * Author: Alpha Lin <alpha.lin@rock-chips.com>
  */
 
 #ifndef __ROCKCHIP_IEP2_REGS_H__
