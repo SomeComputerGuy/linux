@@ -126,7 +126,7 @@ static void iep_reset(struct iep_dev *iep)
 	enable_irq(iep->irq);
 	if (ret) {
 		dev_err(iep->dev, "IOMMU restore failed: %d\n", ret);
-		iep->iommu_lost = true;
+		WRITE_ONCE(iep->iommu_lost, true);
 	}
 }
 
@@ -313,8 +313,9 @@ static void iep_device_run(void *priv)
 	u32 mode;
 	int ret;
 
-	/* No DMA without paging; the IOMMU's runtime resume restores it */
-	if (iep->iommu_lost) {
+	/* No DMA without paging until the power domain resets the IOMMU */
+	if (READ_ONCE(iep->iommu_lost)) {
+		WRITE_ONCE(test_lost_jobs, test_lost_jobs + 1);
 		iep_fail_job(ctx);
 		return;
 	}
@@ -1037,8 +1038,6 @@ static int iep_runtime_suspend(struct device *dev)
 	struct iep_dev *iep = dev_get_drvdata(dev);
 
 	clk_bulk_disable_unprepare(iep->num_clks, iep->clks);
-	/* The IOMMU suspends with us and its resume reprograms it */
-	iep->iommu_lost = false;
 
 	return 0;
 }
@@ -1048,6 +1047,22 @@ static int iep_runtime_resume(struct device *dev)
 	struct iep_dev *iep = dev_get_drvdata(dev);
 
 	return clk_bulk_prepare_enable(iep->num_clks, iep->clks);
+}
+
+static int iep_pd_notify(struct notifier_block *nb, unsigned long action,
+			 void *data)
+{
+	struct iep_dev *iep = container_of(nb, struct iep_dev, pd_nb);
+
+	if (action == GENPD_NOTIFY_OFF)
+		WRITE_ONCE(iep->iommu_lost, false);
+
+	return NOTIFY_OK;
+}
+
+static void iep_pd_nb_remove(void *data)
+{
+	dev_pm_genpd_remove_notifier(data);
 }
 
 static void iep_v4l2_release(struct v4l2_device *v4l2_dev)
@@ -1131,6 +1146,26 @@ static int iep_probe(struct platform_device *pdev)
 					IRQF_SHARED, dev_name(dev), iep);
 	if (ret)
 		return dev_err_probe(dev, ret, "failed to request IRQ\n");
+
+	iep->pd_nb.notifier_call = iep_pd_notify;
+	ret = dev_pm_genpd_add_notifier(dev, &iep->pd_nb);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to add genpd notifier\n");
+	ret = devm_add_action_or_reset(dev, iep_pd_nb_remove, dev);
+	if (ret)
+		return ret;
+
+	{
+		struct device_node *np = of_parse_phandle(dev->of_node,
+							  "iommus", 0);
+
+		if (np) {
+			test_mmu = of_iomap(np, 0);
+			of_node_put(np);
+		}
+		if (dev_pm_genpd_add_notifier(dev, &iep_test_genpd_nb))
+			dev_warn(dev, "TEST: no genpd notifier\n");
+	}
 
 	pm_runtime_set_autosuspend_delay(dev, IEP_AUTOSUSPEND_MS);
 	pm_runtime_use_autosuspend(dev);
