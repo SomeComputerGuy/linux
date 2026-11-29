@@ -383,6 +383,7 @@ struct hantro_ctx {
  * @postprocessed: Indicates if this format needs the post-processor.
  * @match_depth: Indicates if format bit depth must match video bit depth
  * @monochrome: Decoded format for 4:0:0 streams only
+ * @stride_align: Byte alignment of the line stride written by the decoder
  */
 struct hantro_fmt {
 	char *name;
@@ -395,6 +396,7 @@ struct hantro_fmt {
 	bool postprocessed;
 	bool match_depth;
 	bool monochrome;
+	u8 stride_align;
 };
 
 /* CAPTURE takes the 4:0:0 format */
