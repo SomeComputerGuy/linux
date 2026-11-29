@@ -404,6 +404,9 @@ static int rkjpegd_decoder_cmd(struct file *file, void *priv,
 	if (ret)
 		return ret;
 
+	if (dc->cmd == V4L2_DEC_CMD_STOP && v4l2_m2m_has_stopped(m2m_ctx))
+		rkjpegd_queue_eos(ctx);
+
 	if (dc->cmd == V4L2_DEC_CMD_START) {
 		/*
 		 * The client keeps its CAPTURE buffers after a resolution
