@@ -390,13 +390,17 @@ static int rkjpegd_decoder_cmd(struct file *file, void *priv,
 {
 	struct rkjpegd_ctx *ctx = file_to_rkjpegd_ctx(file);
 	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
+	unsigned long flags;
 	int ret;
 
 	ret = v4l2_m2m_ioctl_try_decoder_cmd(file, priv, dc);
 	if (ret)
 		return ret;
 
+	/* the last OUTPUT buffer must not complete while STOP looks for it */
+	spin_lock_irqsave(&ctx->drain_lock, flags);
 	ret = v4l2_m2m_decoder_cmd(file, m2m_ctx, dc);
+	spin_unlock_irqrestore(&ctx->drain_lock, flags);
 	if (ret)
 		return ret;
 
@@ -654,8 +658,10 @@ static void rkjpegd_buf_done(struct rkjpegd_ctx *ctx,
 {
 	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
 	struct vb2_v4l2_buffer *src, *dst;
+	unsigned long flags;
 	bool last;
 
+	spin_lock_irqsave(&ctx->drain_lock, flags);
 	src = v4l2_m2m_src_buf_remove(m2m_ctx);
 	dst = v4l2_m2m_dst_buf_remove(m2m_ctx);
 
@@ -673,6 +679,7 @@ static void rkjpegd_buf_done(struct rkjpegd_ctx *ctx,
 
 	v4l2_m2m_buf_done(src, state);
 	v4l2_m2m_buf_done(dst, state);
+	spin_unlock_irqrestore(&ctx->drain_lock, flags);
 
 	/* EOS only once the last frame can be dequeued */
 	if (last)
@@ -861,6 +868,7 @@ static int rkjpegd_open(struct file *file)
 			     RKJPEGD_DEF_WIDTH, RKJPEGD_DEF_HEIGHT);
 	ctx->visible_width = RKJPEGD_DEF_WIDTH;
 	ctx->visible_height = RKJPEGD_DEF_HEIGHT;
+	spin_lock_init(&ctx->drain_lock);
 	ctx->state = RKJPEGD_STATE_INIT;
 
 	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(jpegd->m2m_dev, ctx,
