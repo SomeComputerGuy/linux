@@ -22,6 +22,7 @@
 static bool rk2_ahash_need_fallback(struct ahash_request *areq)
 {
 	struct crypto_ahash *tfm = crypto_ahash_reqtfm(areq);
+	struct rk2_ahash_ctx *ctx = crypto_ahash_ctx(tfm);
 	struct ahash_alg *alg = crypto_ahash_alg(tfm);
 	struct rk2_crypto_template *algt =
 	    container_of(alg, struct rk2_crypto_template, alg.hash.base);
@@ -29,6 +30,10 @@ static bool rk2_ahash_need_fallback(struct ahash_request *areq)
 	unsigned int len = areq->nbytes;
 	struct scatterlist *sg;
 	int nents = sg_nents_for_len(areq->src, areq->nbytes);
+
+	/* Keys longer than a block are hashed first: leave them to software. */
+	if ((algt->rk2_mode & RK2_CRYPTO_HMAC) && ctx->keylen > bs)
+		return true;
 
 	if (nents < 0) {
 		dev_err(algt->dev->dev, "Invalid SG list: length mismatch\n");
@@ -276,14 +281,14 @@ int rk2_ahash_digest(struct ahash_request *req)
 	struct rk2_crypto_dev *rkc;
 	struct crypto_engine *engine;
 
-	if (!req->nbytes)
+	algt = container_of(alg, struct rk2_crypto_template, alg.hash.base);
+
+	if (!req->nbytes && !(algt->rk2_mode & RK2_CRYPTO_HMAC))
 		return zero_message_process(req);
 
-	if (rk2_ahash_need_fallback(req))
+	if (!req->nbytes || rk2_ahash_need_fallback(req))
 		return rk2_ahash_digest_fb(req);
 
-	/* Extract the device pointer from the algorithm template! */
-	algt = container_of(alg, struct rk2_crypto_template, alg.hash.base);
 	rkc = algt->dev;
 	if (!rkc)
 		return -ENODEV;
@@ -292,6 +297,32 @@ int rk2_ahash_digest(struct ahash_request *req)
 	engine = rkc->engine;
 
 	return crypto_transfer_hash_request_to_engine(engine, req);
+}
+
+/**
+ * rk2_ahash_hmac_setkey() - Set the HMAC key
+ * @tfm: The crypto ahash handle.
+ * @key: The key.
+ * @keylen: Length of @key in bytes.
+ *
+ * Return: 0 on success, or a negative error code on failure.
+ */
+int rk2_ahash_hmac_setkey(struct crypto_ahash *tfm, const u8 *key,
+			  unsigned int keylen)
+{
+	struct rk2_ahash_ctx *ctx = crypto_ahash_ctx(tfm);
+	int err;
+
+	err = crypto_ahash_setkey(ctx->fallback_tfm, key, keylen);
+	if (err)
+		return err;
+
+	memset(ctx->key, 0, sizeof(ctx->key));
+	ctx->keylen = keylen;
+	if (keylen <= crypto_ahash_blocksize(tfm))
+		memcpy(ctx->key, key, keylen);
+
+	return 0;
 }
 
 static int rk2_hash_prepare(struct crypto_engine *engine, void *breq)
@@ -347,6 +378,7 @@ int rk2_hash_run(struct crypto_engine *engine, void *breq)
 	    container_of(breq, struct ahash_request, base);
 	struct crypto_ahash *tfm = crypto_ahash_reqtfm(areq);
 	struct rk2_ahash_rctx *rctx = ahash_request_ctx(areq);
+	struct rk2_ahash_ctx *ctx = crypto_ahash_ctx(tfm);
 	struct ahash_alg *alg = crypto_ahash_alg(tfm);
 	struct rk2_crypto_template *algt =
 	    container_of(alg, struct rk2_crypto_template, alg.hash.base);
@@ -380,6 +412,10 @@ int rk2_hash_run(struct crypto_engine *engine, void *breq)
 	rctx->mode = algt->rk2_mode;
 	rctx->mode |= 0xffff0000;
 	rctx->mode |= RK2_CRYPTO_ENABLE | RK2_CRYPTO_HW_PAD;
+	if (algt->rk2_mode & RK2_CRYPTO_HMAC)
+		for (i = 0; i < sizeof(ctx->key) / 4; i++)
+			writel(get_unaligned_be32(ctx->key + i * 4),
+			       rkc->reg + RK2_CRYPTO_KEY0 + i * 4);
 	writel(rctx->mode, rkc->reg + RK2_CRYPTO_HASH_CTL);
 
 	/*
