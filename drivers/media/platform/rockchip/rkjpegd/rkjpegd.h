@@ -249,6 +249,9 @@ struct rkjpegd_ctx {
 
 	u32 out_sequence;
 	u32 cap_sequence;
+
+	/* serializes V4L2_DEC_CMD_STOP with job completion */
+	spinlock_t drain_lock;
 };
 
 static inline struct rkjpegd_ctx *file_to_rkjpegd_ctx(struct file *file)
