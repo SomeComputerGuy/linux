@@ -165,6 +165,42 @@ static irqreturn_t rk2_crypto_irq_handle(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+#define RK2_HMAC_TEMPLATE(_mode, _name, _dsize, _ssize, _bsize)	\
+	{								\
+	.type = CRYPTO_ALG_TYPE_AHASH,					\
+	.rk2_mode = RK2_CRYPTO_##_mode | RK2_CRYPTO_HMAC,		\
+	.alg.hash.base = {						\
+		.init = rk2_ahash_init,					\
+		.update = rk2_ahash_update,				\
+		.final = rk2_ahash_final,				\
+		.finup = rk2_ahash_finup,				\
+		.export = rk2_ahash_export,				\
+		.import = rk2_ahash_import,				\
+		.digest = rk2_ahash_digest,				\
+		.setkey = rk2_ahash_hmac_setkey,			\
+		.init_tfm = rk2_hash_init_tfm,				\
+		.exit_tfm = rk2_hash_exit_tfm,				\
+		.halg = {						\
+			.digestsize = _dsize,				\
+			.statesize = _ssize,				\
+			.base = {					\
+				.cra_name = "hmac(" _name ")",		\
+				.cra_driver_name = "rk2-hmac-" _name,	\
+				.cra_priority = RK2_CRYPTO_PRIORITY,	\
+				.cra_flags = CRYPTO_ALG_ASYNC |		\
+					     CRYPTO_ALG_NEED_FALLBACK,	\
+				.cra_blocksize = _bsize,		\
+				.cra_ctxsize =				\
+					sizeof(struct rk2_ahash_ctx),	\
+				.cra_module = THIS_MODULE,		\
+			}						\
+		}							\
+	},								\
+	.alg.hash.op = {						\
+		.do_one_request = rk2_hash_run,				\
+	},								\
+	}
+
 static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 	{
 	.type = CRYPTO_ALG_TYPE_SKCIPHER,
@@ -614,6 +650,16 @@ static const struct rk2_crypto_template rk2_crypto_algs_template[] = {
 			.do_one_request = rk2_hash_run,
 			},
 	},
+	RK2_HMAC_TEMPLATE(MD5, "md5", MD5_DIGEST_SIZE, sizeof(struct md5_state),
+			  MD5_HMAC_BLOCK_SIZE),
+	RK2_HMAC_TEMPLATE(SHA1, "sha1", SHA1_DIGEST_SIZE,
+			  sizeof(struct sha1_state), SHA1_BLOCK_SIZE),
+	RK2_HMAC_TEMPLATE(SHA256, "sha256", SHA256_DIGEST_SIZE,
+			  sizeof(struct sha256_state), SHA256_BLOCK_SIZE),
+	RK2_HMAC_TEMPLATE(SHA512, "sha512", SHA512_DIGEST_SIZE,
+			  sizeof(struct sha512_state), SHA512_BLOCK_SIZE),
+	RK2_HMAC_TEMPLATE(HMAC_SM3, "sm3", SM3_DIGEST_SIZE,
+			  sizeof(struct sm3_ctx), SM3_BLOCK_SIZE),
 };
 
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP2_DEBUG

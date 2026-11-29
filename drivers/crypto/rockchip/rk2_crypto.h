@@ -93,6 +93,7 @@
 
 #define RK2_CRYPTO_HASH_CTL		0x0048
 #define RK2_CRYPTO_HW_PAD		BIT(2)
+#define RK2_CRYPTO_HMAC			BIT(3)
 #define RK2_CRYPTO_SHA1			(0 << 4)
 #define RK2_CRYPTO_MD5			(1 << 4)
 #define RK2_CRYPTO_SHA224		(3 << 4)
@@ -100,6 +101,8 @@
 #define RK2_CRYPTO_SHA384		(9 << 4)
 #define RK2_CRYPTO_SHA512		(8 << 4)
 #define RK2_CRYPTO_SM3			(4 << 4)
+/* HMAC-SM3 needs its own hash_cipher_sel value */
+#define RK2_CRYPTO_HMAC_SM3		(6 << 4)
 
 #define RK2_CRYPTO_AES_ECB		(RK2_CRYPTO_AES | RK2_CRYPTO_MODE_ECB)
 #define RK2_CRYPTO_AES_CBC		(RK2_CRYPTO_AES | RK2_CRYPTO_MODE_CBC)
@@ -212,6 +215,9 @@ struct rk2_crypto_dev {
 struct rk2_ahash_ctx {
 	/* for fallback */
 	struct crypto_ahash *fallback_tfm;
+	/* HMAC key, zero padded to the largest block size */
+	u8 key[SHA512_BLOCK_SIZE];
+	unsigned int keylen;
 };
 
 /* the private variable of hash for fallback */
@@ -278,6 +284,8 @@ int rk2_ahash_finup(struct ahash_request *req);
 int rk2_ahash_import(struct ahash_request *req, const void *in);
 int rk2_ahash_export(struct ahash_request *req, void *out);
 int rk2_ahash_digest(struct ahash_request *req);
+int rk2_ahash_hmac_setkey(struct crypto_ahash *tfm, const u8 *key,
+			  unsigned int keylen);
 int rk2_hash_init_tfm(struct crypto_ahash *tfm);
 void rk2_hash_exit_tfm(struct crypto_ahash *tfm);
 
