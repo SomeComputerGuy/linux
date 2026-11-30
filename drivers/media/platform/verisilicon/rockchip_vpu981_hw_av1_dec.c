@@ -569,6 +569,10 @@ static int rockchip_vpu981_av1_dec_prepare_run(struct hantro_ctx *ctx)
 	    ctrls->frame->upscaled_width > ctx->dst_fmt.width)
 		return -EINVAL;
 
+	/* The decoder times out on frames 8 blocks (57 to 64 pixels) high */
+	if (DIV_ROUND_UP(ctrls->frame->frame_height_minus_1 + 1, 8) == 8)
+		return -EINVAL;
+
 	ctrls->film_grain =
 	    hantro_get_ctrl(ctx, V4L2_CID_STATELESS_AV1_FILM_GRAIN);
 
