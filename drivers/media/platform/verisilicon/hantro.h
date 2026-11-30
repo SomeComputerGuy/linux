@@ -312,7 +312,7 @@ struct hantro_dev {
  * @ctrl_handler:	Control handler used to register controls.
  * @jpeg_quality:	User-specified JPEG compression quality.
  * @bit_depth:		Bit depth of current frame
- * @monochrome:		The H.264 SPS is 4:0:0 and the variant has a 4:0:0 format
+ * @monochrome:		The stream is 4:0:0 and the variant has a 4:0:0 format
  * @need_postproc:	Set to true if the bitstream features require to
  *			use the post-processor.
  *
@@ -403,7 +403,8 @@ struct hantro_fmt {
 static inline bool hantro_is_monochrome(const struct hantro_ctx *ctx)
 {
 	return ctx->monochrome && ctx->vpu_src_fmt &&
-	       ctx->vpu_src_fmt->codec_mode == HANTRO_MODE_H264_DEC;
+	       (ctx->vpu_src_fmt->codec_mode == HANTRO_MODE_H264_DEC ||
+		ctx->vpu_src_fmt->codec_mode == HANTRO_MODE_AV1_DEC);
 }
 
 struct hantro_reg {
