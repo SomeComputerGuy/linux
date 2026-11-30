@@ -25,6 +25,9 @@ struct rocket_file_priv {
 	struct rocket_vm *vm;
 
 	struct drm_sched_entity sched_entity;
+
+	/* Finished fence of the last job pushed, under rdev->sched_lock */
+	struct dma_fence *last_job_fence;
 };
 
 struct rocket_vm *rocket_vm_get(struct rocket_file_priv *rocket_priv);
