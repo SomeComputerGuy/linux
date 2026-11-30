@@ -139,13 +139,34 @@ hantro_find_format(const struct hantro_ctx *ctx, u32 fourcc)
 	return NULL;
 }
 
+/* References keep their chroma planes, also for 4:0:0 streams */
+static const struct hantro_fmt *
+hantro_get_ref_fmt(const struct hantro_ctx *ctx)
+{
+	const struct hantro_fmt *formats;
+	unsigned int i, num_fmts;
+
+	if (!hantro_is_monochrome(ctx))
+		return hantro_get_default_fmt(ctx, false, ctx->bit_depth,
+					      HANTRO_AUTO_POSTPROC);
+
+	formats = hantro_get_formats(ctx, &num_fmts, HANTRO_AUTO_POSTPROC);
+	for (i = 0; i < num_fmts; i++)
+		if (formats[i].codec_mode == HANTRO_MODE_NONE &&
+		    !formats[i].monochrome &&
+		    hantro_check_depth_match(&formats[i], ctx->bit_depth))
+			return &formats[i];
+
+	return NULL;
+}
+
 static int
 hantro_set_reference_frames_format(struct hantro_ctx *ctx)
 {
 	const struct hantro_fmt *fmt;
 
 	/* References use the stream depth, even when CAPTURE is post-processed */
-	fmt = hantro_get_default_fmt(ctx, false, ctx->bit_depth, HANTRO_AUTO_POSTPROC);
+	fmt = hantro_get_ref_fmt(ctx);
 	if (!fmt)
 		return -EINVAL;
 

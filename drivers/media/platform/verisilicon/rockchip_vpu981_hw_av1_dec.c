@@ -2375,6 +2375,7 @@ static void rockchip_vpu981_postproc_enable(struct hantro_ctx *ctx)
 		hantro_reg_write(vpu, &av1_pp_out_format, 1);
 		break;
 	case V4L2_PIX_FMT_NV12:
+	case V4L2_PIX_FMT_GREY:
 		hantro_reg_write(vpu, &av1_pp_out_format, 3);
 		break;
 	case V4L2_PIX_FMT_NV15:
@@ -2395,6 +2396,9 @@ static void rockchip_vpu981_postproc_enable(struct hantro_ctx *ctx)
 	hantro_reg_write(vpu, &av1_pp_exist, 0);
 
 	hantro_write_addr(vpu, AV1_PP_OUT_LU, dst_dma);
+	/* No chroma is written for GREY: keep the address inside the buffer */
+	if (ctx->dst_fmt.pixelformat == V4L2_PIX_FMT_GREY)
+		chroma_offset = 0;
 	hantro_write_addr(vpu, AV1_PP_OUT_CH, dst_dma + chroma_offset);
 }
 
