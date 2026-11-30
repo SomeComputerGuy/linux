@@ -853,44 +853,44 @@ rockchip_vpu981_av1_dec_set_ref(struct hantro_ctx *ctx, int ref,
 	case 0:
 		hantro_reg_write(vpu, &av1_ref0_height, height);
 		hantro_reg_write(vpu, &av1_ref0_width, width);
-		hantro_reg_write(vpu, &av1_ref0_ver_scale, scale_width);
-		hantro_reg_write(vpu, &av1_ref0_hor_scale, scale_height);
+		hantro_reg_write(vpu, &av1_ref0_hor_scale, scale_width);
+		hantro_reg_write(vpu, &av1_ref0_ver_scale, scale_height);
 		break;
 	case 1:
 		hantro_reg_write(vpu, &av1_ref1_height, height);
 		hantro_reg_write(vpu, &av1_ref1_width, width);
-		hantro_reg_write(vpu, &av1_ref1_ver_scale, scale_width);
-		hantro_reg_write(vpu, &av1_ref1_hor_scale, scale_height);
+		hantro_reg_write(vpu, &av1_ref1_hor_scale, scale_width);
+		hantro_reg_write(vpu, &av1_ref1_ver_scale, scale_height);
 		break;
 	case 2:
 		hantro_reg_write(vpu, &av1_ref2_height, height);
 		hantro_reg_write(vpu, &av1_ref2_width, width);
-		hantro_reg_write(vpu, &av1_ref2_ver_scale, scale_width);
-		hantro_reg_write(vpu, &av1_ref2_hor_scale, scale_height);
+		hantro_reg_write(vpu, &av1_ref2_hor_scale, scale_width);
+		hantro_reg_write(vpu, &av1_ref2_ver_scale, scale_height);
 		break;
 	case 3:
 		hantro_reg_write(vpu, &av1_ref3_height, height);
 		hantro_reg_write(vpu, &av1_ref3_width, width);
-		hantro_reg_write(vpu, &av1_ref3_ver_scale, scale_width);
-		hantro_reg_write(vpu, &av1_ref3_hor_scale, scale_height);
+		hantro_reg_write(vpu, &av1_ref3_hor_scale, scale_width);
+		hantro_reg_write(vpu, &av1_ref3_ver_scale, scale_height);
 		break;
 	case 4:
 		hantro_reg_write(vpu, &av1_ref4_height, height);
 		hantro_reg_write(vpu, &av1_ref4_width, width);
-		hantro_reg_write(vpu, &av1_ref4_ver_scale, scale_width);
-		hantro_reg_write(vpu, &av1_ref4_hor_scale, scale_height);
+		hantro_reg_write(vpu, &av1_ref4_hor_scale, scale_width);
+		hantro_reg_write(vpu, &av1_ref4_ver_scale, scale_height);
 		break;
 	case 5:
 		hantro_reg_write(vpu, &av1_ref5_height, height);
 		hantro_reg_write(vpu, &av1_ref5_width, width);
-		hantro_reg_write(vpu, &av1_ref5_ver_scale, scale_width);
-		hantro_reg_write(vpu, &av1_ref5_hor_scale, scale_height);
+		hantro_reg_write(vpu, &av1_ref5_hor_scale, scale_width);
+		hantro_reg_write(vpu, &av1_ref5_ver_scale, scale_height);
 		break;
 	case 6:
 		hantro_reg_write(vpu, &av1_ref6_height, height);
 		hantro_reg_write(vpu, &av1_ref6_width, width);
-		hantro_reg_write(vpu, &av1_ref6_ver_scale, scale_width);
-		hantro_reg_write(vpu, &av1_ref6_hor_scale, scale_height);
+		hantro_reg_write(vpu, &av1_ref6_hor_scale, scale_width);
+		hantro_reg_write(vpu, &av1_ref6_ver_scale, scale_height);
 		break;
 	default:
 		pr_warn("AV1 invalid reference frame index\n");
