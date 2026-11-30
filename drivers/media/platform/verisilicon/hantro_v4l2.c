@@ -139,14 +139,14 @@ hantro_find_format(const struct hantro_ctx *ctx, u32 fourcc)
 	return NULL;
 }
 
-/* References keep their chroma planes, also for 4:0:0 streams */
+/* A post-processed 4:0:0 format leaves the references in 4:2:0 */
 static const struct hantro_fmt *
 hantro_get_ref_fmt(const struct hantro_ctx *ctx)
 {
 	const struct hantro_fmt *formats;
 	unsigned int i, num_fmts;
 
-	if (!hantro_is_monochrome(ctx))
+	if (!hantro_is_monochrome(ctx) || !ctx->vpu_dst_fmt->postprocessed)
 		return hantro_get_default_fmt(ctx, false, ctx->bit_depth,
 					      HANTRO_AUTO_POSTPROC);
 

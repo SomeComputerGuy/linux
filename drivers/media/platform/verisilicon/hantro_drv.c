@@ -669,7 +669,6 @@ static int hantro_av1_s_ctrl(struct v4l2_ctrl *ctrl)
 		if (seq->flags & V4L2_AV1_SEQUENCE_FLAG_FILM_GRAIN_PARAMS_PRESENT)
 			need_postproc = HANTRO_FORCE_POSTPROC;
 
-		/* 4:0:0 decodes to a 4:0:0 format only */
 		monochrome = (seq->flags & V4L2_AV1_SEQUENCE_FLAG_MONO_CHROME) &&
 			     hantro_has_monochrome_fmt(ctx);
 
