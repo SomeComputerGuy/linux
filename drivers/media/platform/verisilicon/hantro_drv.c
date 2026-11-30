@@ -564,6 +564,10 @@ static bool hantro_has_monochrome_fmt(const struct hantro_ctx *ctx)
 		if (variant->dec_fmts[i].monochrome)
 			return true;
 
+	for (i = 0; i < variant->num_postproc_fmts; i++)
+		if (variant->postproc_fmts[i].monochrome)
+			return true;
+
 	return false;
 }
 
@@ -660,18 +664,32 @@ static int hantro_av1_s_ctrl(struct v4l2_ctrl *ctrl)
 	switch (ctrl->id) {
 	case V4L2_CID_STATELESS_AV1_SEQUENCE:
 	{
-		int bit_depth = ctrl->p_new.p_av1_sequence->bit_depth;
+		const struct v4l2_ctrl_av1_sequence *seq = ctrl->p_new.p_av1_sequence;
+		int bit_depth = seq->bit_depth;
 		bool need_postproc = HANTRO_AUTO_POSTPROC;
+		bool monochrome, old_monochrome = ctx->monochrome;
+		int ret;
 
-		if (ctrl->p_new.p_av1_sequence->flags
-		    & V4L2_AV1_SEQUENCE_FLAG_FILM_GRAIN_PARAMS_PRESENT)
+		if (seq->flags & V4L2_AV1_SEQUENCE_FLAG_FILM_GRAIN_PARAMS_PRESENT)
 			need_postproc = HANTRO_FORCE_POSTPROC;
 
+		monochrome = (seq->flags & V4L2_AV1_SEQUENCE_FLAG_MONO_CHROME) &&
+			     hantro_has_monochrome_fmt(ctx);
+
 		if (ctx->bit_depth == bit_depth &&
-		    ctx->need_postproc == need_postproc)
+		    ctx->need_postproc == need_postproc &&
+		    ctx->monochrome == monochrome)
 			return 0;
 
-		return hantro_reset_raw_fmt(ctx, bit_depth, need_postproc);
+		if (ctx->monochrome != monochrome &&
+		    vb2_is_streaming(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx)))
+			return -EBUSY;
+
+		ctx->monochrome = monochrome;
+		ret = hantro_reset_raw_fmt(ctx, bit_depth, need_postproc);
+		if (ret)
+			ctx->monochrome = old_monochrome;
+		return ret;
 	}
 	default:
 		return -EINVAL;
