@@ -357,6 +357,10 @@ static void device_run(void *priv)
 	    (!hantro_dec_buf_fits(ctx, &dst->vb2_buf) || !hantro_dec_frame_fits(ctx)))
 		goto err_clk_disable;
 
+	if (!ctx->is_encoder)
+		vb2_set_plane_payload(&dst->vb2_buf, 0,
+				      ctx->dst_fmt.plane_fmt[0].sizeimage);
+
 	if (ctx->codec_ops->run(ctx))
 		goto err_clk_disable;
 
