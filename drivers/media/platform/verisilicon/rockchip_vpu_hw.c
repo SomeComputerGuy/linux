@@ -716,7 +716,7 @@ static const struct hantro_fmt rockchip_vpu981_dec_fmts[] = {
 		.frmsize = {
 			.min_width = ROCKCHIP_VPU981_MIN_SIZE,
 			.max_width = FMT_4K_WIDTH,
-			.step_width = MB_DIM,
+			.step_width = 8,
 			.min_height = ROCKCHIP_VPU981_MIN_SIZE,
 			.max_height = FMT_4K_HEIGHT,
 			.step_height = MB_DIM,
@@ -730,7 +730,7 @@ static const struct hantro_fmt rockchip_vpu981_dec_fmts[] = {
 		.frmsize = {
 			.min_width = ROCKCHIP_VPU981_MIN_SIZE,
 			.max_width = FMT_4K_WIDTH,
-			.step_width = MB_DIM,
+			.step_width = 8,
 			.min_height = ROCKCHIP_VPU981_MIN_SIZE,
 			.max_height = FMT_4K_HEIGHT,
 			.step_height = MB_DIM,
@@ -743,7 +743,7 @@ static const struct hantro_fmt rockchip_vpu981_dec_fmts[] = {
 		.frmsize = {
 			.min_width = ROCKCHIP_VPU981_MIN_SIZE,
 			.max_width = FMT_4K_WIDTH,
-			.step_width = MB_DIM,
+			.step_width = 8,
 			.min_height = ROCKCHIP_VPU981_MIN_SIZE,
 			.max_height = FMT_4K_HEIGHT,
 			.step_height = MB_DIM,
@@ -787,7 +787,45 @@ static irqreturn_t rockchip_vpu1_vepu_irq(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-		}
+static void rockchip_vpu2_dec_soft_reset(struct hantro_dev *vpu)
+{
+	u32 val;
+
+	vdpu_write(vpu, 0, VDPU_REG_EN_FLAGS);
+	vdpu_write(vpu, 1, VDPU_REG_SOFT_RESET);
+	if (read_poll_timeout_atomic(vdpu_read, val, !val, 0, 5, false, vpu,
+				     VDPU_REG_SOFT_RESET))
+		dev_warn_ratelimited(vpu->dev, "decoder soft reset timed out\n");
+}
+
+static irqreturn_t rockchip_vpu2_vdpu_irq(int irq, void *dev_id)
+{
+	struct hantro_dev *vpu = dev_id;
+	enum vb2_buffer_state state;
+	u32 status, en;
+
+	status = vdpu_read(vpu, VDPU_REG_INTERRUPT);
+	if (!(status & VDPU_REG_INTERRUPT_DEC_IRQ))
+		return IRQ_NONE;
+
+	/* Read DEC_E with the status, before the clear, as G2 does. */
+	en = vdpu_read(vpu, VDPU_REG_EN_FLAGS);
+	vdpu_write(vpu, 0, VDPU_REG_INTERRUPT);
+
+	state = (status & VDPU_REG_INTERRUPT_DEC_RDY_INT) ?
+		VB2_BUF_STATE_DONE : VB2_BUF_STATE_ERROR;
+	if (state == VB2_BUF_STATE_ERROR) {
+		if (status & VDPU_REG_INTERRUPT_DEC_BUS_INT)
+			dev_warn_ratelimited(vpu->dev, "bus error detected.\n");
+		if (status & VDPU_REG_INTERRUPT_DEC_ERROR_INT)
+			dev_warn_ratelimited(vpu->dev, "decode error detected.\n");
+		if (status & VDPU_REG_INTERRUPT_DEC_TIMEOUT)
+			dev_warn_ratelimited(vpu->dev, "frame decode timed out.\n");
+
+		/* Buffer empty: a later interrupt or the watchdog ends the job. */
+		if (!(status & VDPU_REG_INTERRUPT_DEC_ERRORS) &&
+		    (en & VDPU_REG_INTERRUPT_DEC_E))
+			return IRQ_HANDLED;
 
 		rockchip_vpu2_dec_soft_reset(vpu);
 	}
@@ -1014,7 +1052,7 @@ static void rockchip_vpu981_av1_dec_reset(struct hantro_ctx *ctx)
 	int n = ARRAY_SIZE(vpu->core_resets);
 	int ret;
 
-	if (!rst[0].rstc || hantro_test_no_hw_reset)
+	if (!rst[0].rstc)
 		return;
 
 	ret = rockchip_pmu_idle_request(vpu->dev, true);
