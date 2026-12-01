@@ -1040,12 +1040,15 @@ static int rockchip_pcie_suspend(struct device *dev)
 	if (rockchip->data->mode == DW_PCIE_EP_TYPE)
 		return 0;
 
-	ret = dw_pcie_suspend_noirq(pci);
-	if (ret)
-		return ret;
+	if (pci->suspended)
+		return 0;
 
 	rockchip->intx = rockchip_pcie_readl_apb(rockchip, PCIE_CLIENT_INTR_MASK_LEGACY);
 	rockchip->intx &= PCIE_INTR_MASK;
+
+	ret = dw_pcie_suspend_noirq(pci);
+	if (ret)
+		return ret;
 
 	gpiod_set_value_cansleep(rockchip->rst_gpio, 0);
 	rockchip_pcie_phy_deinit(rockchip);
