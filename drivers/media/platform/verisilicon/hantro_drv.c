@@ -240,14 +240,16 @@ void hantro_watchdog(struct work_struct *work)
 {
 	struct hantro_dev *vpu;
 	struct hantro_ctx *ctx;
+	bool error_reset;
 
 	vpu = container_of(to_delayed_work(work),
 			   struct hantro_dev, watchdog_work);
+	error_reset = vpu->error_reset;
+	vpu->error_reset = false;
 	ctx = vpu->curr_ctx;
 	if (ctx) {
-		if (!vpu->error_reset)
+		if (!error_reset)
 			vpu_err("frame processing timed out!\n");
-		vpu->error_reset = false;
 		if (ctx->codec_ops->reset)
 			ctx->codec_ops->reset(ctx);
 		hantro_job_finish(vpu, ctx, VB2_BUF_STATE_ERROR);

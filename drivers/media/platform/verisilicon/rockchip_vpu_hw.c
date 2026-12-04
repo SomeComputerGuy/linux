@@ -1066,17 +1066,19 @@ static void rockchip_vpu981_av1_dec_reset(struct hantro_ctx *ctx)
 	/* After a timeout, keep the handler off the core and the next job. */
 	disable_irq(irq);
 
-	/* A reset during the bus transfers of a running core corrupts memory. */
 	status = vdpu_read(vpu, AV1_REG_INTERRUPT);
 	if (status & AV1_REG_INTERRUPT_DEC_E) {
 		vdpu_write(vpu, status | AV1_REG_INTERRUPT_DEC_ABORT_E |
 			   AV1_REG_INTERRUPT_DEC_IRQ_DIS, AV1_REG_INTERRUPT);
 		if (readl_poll_timeout(vpu->dec_base + AV1_REG_INTERRUPT, status,
-				       !(status & AV1_REG_INTERRUPT_DEC_E), 100, 100000))
-			dev_warn(vpu->dev, "The core does not stop\n");
+				       !(status & AV1_REG_INTERRUPT_DEC_E), 100, 100000)) {
+			dev_err(vpu->dev, "The core does not stop, refusing further jobs\n");
+			hantro_iommu_park(vpu);
+			vpu->iommu_lost = true;
+			goto release;
+		}
 	}
 
-	/* Unmaps of other contexts must not access the IOMMU with the bus stopped. */
 	if (hantro_iommu_park(vpu))
 		goto out;
 
