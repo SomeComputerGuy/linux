@@ -191,12 +191,12 @@ void hantro_irq_done(struct hantro_dev *vpu,
  * without translation. Refuse all later jobs on the core then, rather than let
  * the core access memory with untranslated addresses.
  */
-void hantro_iommu_restore(struct hantro_dev *vpu)
+int hantro_iommu_park(struct hantro_dev *vpu)
 {
 	int ret;
 
 	if (!vpu->empty_domain)
-		return;
+		return 0;
 
 	if (vpu->attached_domain)
 		iommu_detach_device(vpu->attached_domain, vpu->dev);
@@ -206,8 +206,17 @@ void hantro_iommu_restore(struct hantro_dev *vpu)
 		dev_err(vpu->dev, "Failed to reinitialize the IOMMU (%d), refusing further jobs\n",
 			ret);
 		vpu->iommu_lost = true;
-		return;
 	}
+
+	return ret;
+}
+
+void hantro_iommu_unpark(struct hantro_dev *vpu)
+{
+	int ret;
+
+	if (!vpu->empty_domain)
+		return;
 
 	iommu_detach_device(vpu->empty_domain, vpu->dev);
 
@@ -219,6 +228,12 @@ void hantro_iommu_restore(struct hantro_dev *vpu)
 			vpu->iommu_lost = true;
 		}
 	}
+}
+
+void hantro_iommu_restore(struct hantro_dev *vpu)
+{
+	if (!hantro_iommu_park(vpu))
+		hantro_iommu_unpark(vpu);
 }
 
 void hantro_watchdog(struct work_struct *work)
@@ -239,10 +254,7 @@ void hantro_watchdog(struct work_struct *work)
 	}
 }
 
-/*
- * Called by the interrupt handler instead of hantro_irq_done() for a failed
- * job whose core must be reset first: the watchdog resets it and ends the job.
- */
+/* For a failed job whose core needs a reset: the watchdog work resets it and ends the job. */
 void hantro_irq_reset(struct hantro_dev *vpu)
 {
 	if (cancel_delayed_work(&vpu->watchdog_work)) {
@@ -1658,7 +1670,12 @@ init_new_m2m_dev:
 
 static void hantro_free_empty_domain(void *data)
 {
-	iommu_domain_free(data);
+	struct hantro_dev *vpu = data;
+
+	/* Still attached after a failed reset */
+	if (iommu_get_domain_for_dev(vpu->dev) == vpu->empty_domain)
+		hantro_iommu_unpark(vpu);
+	iommu_domain_free(vpu->empty_domain);
 }
 
 static int hantro_alloc_empty_domain(struct hantro_dev *vpu)
@@ -1683,7 +1700,7 @@ static int hantro_alloc_empty_domain(struct hantro_dev *vpu)
 	vpu->empty_domain = domain;
 
 	return devm_add_action_or_reset(vpu->dev, hantro_free_empty_domain,
-					domain);
+					vpu);
 }
 
 /*

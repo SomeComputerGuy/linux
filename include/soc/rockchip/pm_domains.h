@@ -7,7 +7,6 @@
 #define __SOC_ROCKCHIP_PM_DOMAINS_H__
 
 #include <linux/errno.h>
-#include <linux/types.h>
 
 struct device;
 
@@ -15,7 +14,8 @@ struct device;
 
 int rockchip_pmu_block(void);
 void rockchip_pmu_unblock(void);
-int rockchip_pmu_idle_request(struct device *dev, bool idle);
+int rockchip_pmu_idle_reset(struct device *dev, int (*reset)(void *data),
+			    void *data);
 
 #else /* CONFIG_ROCKCHIP_PM_DOMAINS */
 
@@ -26,7 +26,8 @@ static inline int rockchip_pmu_block(void)
 
 static inline void rockchip_pmu_unblock(void) { }
 
-static inline int rockchip_pmu_idle_request(struct device *dev, bool idle)
+static inline int rockchip_pmu_idle_reset(struct device *dev,
+					  int (*reset)(void *data), void *data)
 {
 	return -EOPNOTSUPP;
 }

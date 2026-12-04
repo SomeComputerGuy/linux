@@ -8,6 +8,7 @@
 
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <linux/iopoll.h>
 #include <soc/rockchip/pm_domains.h>
 
@@ -880,7 +881,6 @@ static irqreturn_t rk3588_vpu981_irq(int irq, void *dev_id)
 	vdpu_write(vpu, 0, AV1_REG_INTERRUPT);
 	vdpu_write(vpu, AV1_REG_CONFIG_DEC_CLK_GATE_E, AV1_REG_CONFIG);
 
-	/* The core can still be on the bus after an error: reset it first. */
 	if (state == VB2_BUF_STATE_DONE)
 		hantro_irq_done(vpu, state);
 	else
@@ -891,19 +891,11 @@ static irqreturn_t rk3588_vpu981_irq(int irq, void *dev_id)
 
 static int rk3588_vpu981_hw_init(struct hantro_dev *vpu)
 {
-	struct reset_control *rstc;
-	int i;
+	vpu->core_resets[0].id = "axi";
+	vpu->core_resets[1].id = "apb";
 
-	/* AXI and APB resets: items 0 and 2, 1 and 3 are their bus interfaces */
-	for (i = 0; i < ARRAY_SIZE(vpu->core_resets); i++) {
-		rstc = __devm_reset_control_get(vpu->dev, NULL, 2 * i,
-						RESET_CONTROL_OPTIONAL_EXCLUSIVE_RELEASED);
-		if (IS_ERR(rstc))
-			return PTR_ERR(rstc);
-		vpu->core_resets[i].rstc = rstc;
-	}
-
-	return 0;
+	return devm_reset_control_bulk_get_optional_exclusive_released(vpu->dev,
+			ARRAY_SIZE(vpu->core_resets), vpu->core_resets);
 }
 
 static int rk3036_vpu_hw_init(struct hantro_dev *vpu)
@@ -1039,45 +1031,69 @@ static void rockchip_vpu2_enc_reset(struct hantro_ctx *ctx)
 	vepu_write(vpu, 0, VEPU_REG_INTERRUPT);
 }
 
-/*
- * As the vendor driver: stop the bus first and leave the bus interfaces out
- * of the reset. A reset during a transfer, or of them, hangs the bus.
- */
+static int rockchip_vpu981_core_reset(void *data)
+{
+	struct hantro_dev *vpu = data;
+	int n = ARRAY_SIZE(vpu->core_resets);
+	int ret;
+
+	ret = reset_control_bulk_assert(n, vpu->core_resets);
+	udelay(5);
+	return reset_control_bulk_deassert(n, vpu->core_resets) ?: ret;
+}
+
 static void rockchip_vpu981_av1_dec_reset(struct hantro_ctx *ctx)
 {
 	struct hantro_dev *vpu = ctx->core;
 	struct reset_control_bulk_data *rst = vpu->core_resets;
 	int n = ARRAY_SIZE(vpu->core_resets);
-	int ret;
+	int irq, ret;
+	u32 status;
 
 	if (!rst[0].rstc)
 		return;
 
-	ret = rockchip_pmu_idle_request(vpu->dev, true);
-	if (ret) {
-		dev_err(vpu->dev, "Failed to stop the bus (%d), refusing further jobs\n", ret);
-		vpu->iommu_lost = true;
+	irq = platform_get_irq(vpu->pdev, 0);
+	if (irq < 0)
 		return;
-	}
 
 	ret = reset_control_bulk_acquire(n, rst);
-	if (!ret) {
-		ret = reset_control_bulk_assert(n, rst);
-		udelay(5);
-		ret = reset_control_bulk_deassert(n, rst) ?: ret;
-		reset_control_bulk_release(n, rst);
-	}
-	if (ret)
-		dev_err(vpu->dev, "Failed to reset the core: %d\n", ret);
-
-	ret = rockchip_pmu_idle_request(vpu->dev, false);
 	if (ret) {
-		dev_err(vpu->dev, "Failed to restart the bus (%d), refusing further jobs\n", ret);
-		vpu->iommu_lost = true;
+		dev_err(vpu->dev, "Failed to acquire the core resets: %d\n", ret);
 		return;
 	}
 
-	hantro_iommu_restore(vpu);
+	/* After a timeout, keep the handler off the core and the next job. */
+	disable_irq(irq);
+
+	/* A reset during the bus transfers of a running core corrupts memory. */
+	status = vdpu_read(vpu, AV1_REG_INTERRUPT);
+	if (status & AV1_REG_INTERRUPT_DEC_E) {
+		vdpu_write(vpu, status | AV1_REG_INTERRUPT_DEC_ABORT_E |
+			   AV1_REG_INTERRUPT_DEC_IRQ_DIS, AV1_REG_INTERRUPT);
+		if (readl_poll_timeout(vpu->dec_base + AV1_REG_INTERRUPT, status,
+				       !(status & AV1_REG_INTERRUPT_DEC_E), 100, 100000))
+			dev_warn(vpu->dev, "The core does not stop\n");
+	}
+
+	/* Unmaps of other contexts must not access the IOMMU with the bus stopped. */
+	if (hantro_iommu_park(vpu))
+		goto out;
+
+	ret = rockchip_pmu_idle_reset(vpu->dev, rockchip_vpu981_core_reset, vpu);
+	if (ret) {
+		dev_err(vpu->dev, "Failed to reset the core: %d\n", ret);
+		/* Bus state unknown: keep the IOMMU and the handler off it. */
+		if (ret != -EINVAL && ret != -EIO && ret != -EOPNOTSUPP) {
+			vpu->iommu_lost = true;
+			goto release;
+		}
+	}
+	hantro_iommu_unpark(vpu);
+out:
+	enable_irq(irq);
+release:
+	reset_control_bulk_release(n, rst);
 }
 
 /*

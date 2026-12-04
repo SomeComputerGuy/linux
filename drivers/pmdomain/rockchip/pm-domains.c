@@ -757,21 +757,27 @@ static int rockchip_pd_power_off(struct generic_pm_domain *domain)
 }
 
 /**
- * rockchip_pmu_idle_request() - Stop or restart the bus of a device's domain
- * @dev: device in a power domain that is on
- * @idle: true to stop the bus once its transfers are done, false to restart it
+ * rockchip_pmu_idle_reset() - Reset a device with the bus of its domain stopped
+ * @dev: device with a single power domain, which must be on
+ * @reset: resets the device; must not access the domain
+ * @data: argument of @reset
  *
- * Lets a driver reset a device of the domain without a transfer in flight.
+ * A reset during a bus transfer can hang the bus. The caller must keep the
+ * other devices of the domain off the bus during the call. @reset runs with
+ * the PMU mutex held and must not change the state of a power domain.
  *
- * Return: 0 on success, a negative error code otherwise.
+ * Return: 0, the error of @reset, -EINVAL if @dev does not have exactly one
+ * Rockchip power domain, -EIO if the domain is off, or the error of the idle
+ * request.
  */
-int rockchip_pmu_idle_request(struct device *dev, bool idle)
+int rockchip_pmu_idle_reset(struct device *dev, int (*reset)(void *data),
+			    void *data)
 {
 	struct rockchip_pm_domain *pd;
 	struct generic_pm_domain *genpd;
-	int ret;
+	int ret, ret2;
 
-	if (IS_ERR_OR_NULL(dev->pm_domain))
+	if (!dev->pm_domain)
 		return -EINVAL;
 
 	genpd = pd_to_genpd(dev->pm_domain);
@@ -781,21 +787,25 @@ int rockchip_pmu_idle_request(struct device *dev, bool idle)
 	pd = to_rockchip_pd(genpd);
 	guard(mutex)(&pd->pmu->mutex);
 
+	if (!rockchip_pmu_domain_is_on(pd))
+		return -EIO;
+
 	ret = clk_bulk_enable(pd->num_clks, pd->clks);
 	if (ret)
 		return ret;
 
 	rockchip_pmu_ungate_clk(pd, true);
-	ret = rockchip_pmu_set_idle_request(pd, idle);
-	if (ret && idle)
-		rockchip_pmu_set_idle_request(pd, false);
+	ret = rockchip_pmu_set_idle_request(pd, true);
+	if (!ret)
+		ret = reset(data);
+	ret2 = rockchip_pmu_set_idle_request(pd, false);
 	rockchip_pmu_ungate_clk(pd, false);
 
 	clk_bulk_disable(pd->num_clks, pd->clks);
 
-	return ret;
+	return ret ?: ret2;
 }
-EXPORT_SYMBOL_GPL(rockchip_pmu_idle_request);
+EXPORT_SYMBOL_GPL(rockchip_pmu_idle_reset);
 
 static int rockchip_pd_attach_dev(struct generic_pm_domain *genpd,
 				  struct device *dev)

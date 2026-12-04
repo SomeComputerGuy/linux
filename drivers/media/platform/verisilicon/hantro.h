@@ -220,8 +220,7 @@ enum hantro_core_role {
  *			dev_ macros.
  * @clocks:		Array of clock handles.
  * @resets:		Array of reset handles.
- * @core_resets:	Resets of the core without its bus interfaces, if
- *			they differ from @resets.
+ * @core_resets:	AXI and APB resets of the core, without the bus interfaces.
  * @reg_bases:		Mapped addresses of VPU registers.
  * @enc_base:		Mapped address of VPU encoder register for convenience.
  * @dec_base:		Mapped address of VPU decoder register for convenience.
